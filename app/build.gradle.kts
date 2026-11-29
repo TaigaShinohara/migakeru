@@ -16,7 +16,7 @@ val hasPersistentSigning = signingPropsFile.exists() &&
 
 android {
     namespace = "com.taigashinohara.migakeru"
-    compileSdk = 35
+    compileSdk = 36
     buildToolsVersion = "35.0.0"
 
     defaultConfig {
@@ -66,10 +66,8 @@ android {
 }
 
 dependencies {
-    // v0.11.0: Health Connect (read-only) for the auto-check shelf.
-    // beta01 is the newest release whose AAR metadata still accepts this
-    // project's AGP 8.7.3 / compileSdk 35 (1.1.0 stable demands AGP 8.9.1).
-    implementation("androidx.health.connect:connect-client:1.1.0-beta01")
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.health.connect:connect-client:1.1.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     testImplementation("junit:junit:4.13.2")
     // Pre-delivery UI verification on the JVM (no emulator in the build VM):

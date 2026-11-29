@@ -10,6 +10,8 @@ import android.widget.TextView
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.captureRoboImage
 import java.io.File
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -30,12 +32,8 @@ import org.robolectric.annotation.GraphicsMode
  * measuring 0 high = blank screen), and Roborazzi goldens catch visual
  * regressions of the redesign.
  *
- * Goldens vs structural-only: java.time (LocalDate.now) is NOT
- * shadowed by Robolectric — it reads the real clock — so screens that
- * render the date (today, mirror) cannot have stable goldens. Those
- * are guarded by the structural assertions above (the actual v0.4.2
- * blank-screen shape). Screens with static content (onboarding entry,
- * guide, me) carry Roborazzi goldens for visual regression.
+ * The activity gets a fixed clock so dates, greetings and historical
+ * assertions are repeatable on every host and day.
  *
  * Note: no RoborazziRule — in Roborazzi 1.40 the rule is built around
  * Espresso/Compose capture roots and rejects plain View captures
@@ -46,6 +44,8 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w393dp-h915dp")
 class MainActivityScreenTest {
+
+    private val fixedTime = ZonedDateTime.of(2026, 11, 28, 14, 0, 0, 0, ZoneId.of("Asia/Tokyo"))
 
     /** Goldens live in the source tree so they are committed and verify
      *  runs compare against them. The 2% change threshold absorbs the
@@ -71,16 +71,10 @@ class MainActivityScreenTest {
     }
 
     private fun launch(obDone: Boolean, introDone: Boolean = true): MainActivity {
-        // Pin the sandbox clock BEFORE the activity reads the date: the
-        // scheduler starts at real now, and LocalDate.now() follows it.
-        // Fixed point: Tuesday 2026-11-24 09:00 JST (morning greeting,
-        // non-training weekday picks, mirror week of 11/23-11/29).
-        val fixedMillis = java.time.ZonedDateTime.of(
-            2026, 11, 24, 9, 0, 0, 0, java.time.ZoneId.of("Asia/Tokyo"),
-        ).toInstant().toEpochMilli()
-        Robolectric.getForegroundThreadScheduler().advanceTo(fixedMillis)
         seedPrefs(obDone, introDone)
-        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+        controller.get().now = { fixedTime }
+        val activity = controller.setup().get()
         settle(activity.window.decorView)
         return activity
     }
@@ -151,7 +145,7 @@ class MainActivityScreenTest {
      *  the pinned scheduler. */
     @Test
     fun todayScreen_showsPrideStrip() {
-        val today = java.time.LocalDate.now()
+        val today = fixedTime.toLocalDate()
         fun key(id: String, d: java.time.LocalDate) = "$id@$d"
         RuntimeEnvironment.getApplication()
             .getSharedPreferences("migakeru", Context.MODE_PRIVATE)
@@ -252,7 +246,7 @@ class MainActivityScreenTest {
     fun meScreen_rendersNonBlank() {
         val activity = launch(obDone = true)
         clickTab(activity, "わたし")
-        assertNonBlank(activity, "わたしの積み重ね", "卒業した習慣", "ポイント")
+        assertNonBlank(activity, "わたしの積み重ね", "プライバシーポリシー", "ポイント")
         shot(activity, "me")
     }
 
@@ -281,7 +275,8 @@ class MainActivityScreenTest {
         val app = RuntimeEnvironment.getApplication()
         shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
         val prefs = app.getSharedPreferences("migakeru", Context.MODE_PRIVATE)
-        val today = java.time.LocalDate.now()
+        val today = fixedTime.toLocalDate()
+        prefs.edit().putBoolean("sky_enabled", true).apply()
         SkyWeather.writeCache(
             prefs, today,
             MigakeruLogic.DaySky(61, 18.0, 10.0, 2.0, 80, 12.0),
@@ -305,7 +300,7 @@ class MainActivityScreenTest {
     fun skyBonus_settlesAsPureGain() {
         val app = RuntimeEnvironment.getApplication()
         val prefs = app.getSharedPreferences("migakeru", Context.MODE_PRIVATE)
-        val today = java.time.LocalDate.now()
+        val today = fixedTime.toLocalDate()
         val fmt = java.time.format.DateTimeFormatter.ISO_LOCAL_DATE
         fun key(id: String, d: java.time.LocalDate) = "$id@${d.format(fmt)}"
         prefs.edit()
