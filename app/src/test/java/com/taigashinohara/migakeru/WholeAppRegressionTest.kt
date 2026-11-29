@@ -1,0 +1,292 @@
+package com.taigashinohara.migakeru
+
+import android.content.Context
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.TextView
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import kotlinx.coroutines.CompletableDeferred
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.android.controller.ActivityController
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w393dp-h915dp")
+class WholeAppRegressionTest {
+    private var time = ZonedDateTime.of(2026, 11, 28, 14, 0, 0, 0, ZoneId.of("Asia/Tokyo"))
+    private val date get() = time.toLocalDate()
+    private val prefs
+        get() = RuntimeEnvironment.getApplication().getSharedPreferences("migakeru", Context.MODE_PRIVATE)
+
+    private fun setUp(
+        start: LocalDate = date,
+        challenge: String = "walk",
+        linked: Boolean = false,
+    ) {
+        prefs.edit().putBoolean("ob_done", true).putBoolean("intro_done", true)
+            .putBoolean("ch_init", true).putBoolean("hc_linked", linked)
+            .putStringSet("ch_set", setOf(challenge))
+            .putStringSet("ch_history", setOf("$start:$challenge"))
+            .putString("score_settled_until", start.minusDays(1).toString())
+            .apply()
+    }
+
+    private fun launch(read: HealthReadSession? = null): ActivityController<MainActivity> {
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+        controller.get().now = { time }
+        if (read != null) controller.get().openHealthSession = { read }
+        controller.setup()
+        idle()
+        return controller
+    }
+
+    private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    private fun views(root: View): Sequence<View> = sequence {
+        yield(root)
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) yieldAll(views(root.getChildAt(i)))
+        }
+    }
+
+    private fun MainActivity.click(text: String) {
+        val button = views(window.decorView).filterIsInstance<Button>()
+            .first { it.text.toString() == text && it.isShown }
+        assertTrue(button.performClick())
+        idle()
+    }
+
+    private fun MainActivity.shows(text: String): Boolean =
+        views(window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains(text) && it.isShown }
+
+    private fun MainActivity.completionRow(): View = views(window.decorView).first {
+        it.isClickable && it.contentDescription?.toString()?.startsWith("未完了：") == true
+    }
+
+    private fun completed(): Set<String> = prefs.getStringSet("done", emptySet()).orEmpty()
+
+    @Test
+    @Config(sdk = [28])
+    fun onboardingAndMainStartOnAndroid9() {
+        val activity = launch().get()
+        assertTrue(activity.shows("鏡の自分に"))
+        activity.click("スキップ")
+        assertTrue(activity.shows("セット中 0"))
+        activity.click("今日")
+        assertTrue(activity.shows("マイチャレンジ"))
+    }
+
+    @Test
+    fun bottomTabsRespectNavigationInsets() {
+        setUp()
+        val activity = launch().get()
+        val tab = views(activity.window.decorView).filterIsInstance<Button>()
+            .first { it.text == "今日" }
+        val bar = tab.parent as View
+        val insets = WindowInsetsCompat.Builder()
+            .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, 48))
+            .build()
+        ViewCompat.dispatchApplyWindowInsets(bar, insets)
+        assertTrue((bar.layoutParams as FrameLayout.LayoutParams).bottomMargin >= 48)
+        assertTrue(tab.isSelected)
+    }
+
+    @Test
+    fun resumingOnNextDateSettlesYesterdayAndRecordsToday() {
+        setUp()
+        val previous = date
+        val controller = launch()
+        controller.pause()
+        time = time.plusDays(1)
+        controller.resume()
+        idle()
+        val activity = controller.get()
+        activity.completionRow().performClick()
+        assertEquals(setOf("walk@$date"), completed())
+        assertEquals(previous.toString(), prefs.getString("score_settled_until", null))
+        assertEquals(-1, prefs.getInt("score_total", 0))
+    }
+
+    @Test
+    fun staleForegroundTapCannotWriteYesterday() {
+        setUp()
+        val activity = launch().get()
+        val stale = activity.completionRow()
+        time = time.plusDays(1)
+        stale.performClick()
+        assertTrue(completed().isEmpty())
+        activity.completionRow().performClick()
+        assertEquals(setOf("walk@$date"), completed())
+    }
+
+    @Test
+    fun failedHealthReadDoesNotSettleAndRetryCanRecoverIt() {
+        val past = date.minusDays(2)
+        setUp(start = past, linked = true)
+        var failing = true
+        val controller = launch(HealthReadSession { day, ids ->
+            if (day == past) {
+                if (failing) HealthDayRead(failed = ids) else HealthDayRead(completed = ids)
+            } else HealthDayRead()
+        })
+        val activity = controller.get()
+        activity.click("鏡")
+        assertTrue(activity.shows("精算待ち"))
+        assertEquals(past.minusDays(1).toString(), prefs.getString("score_settled_until", null))
+        assertEquals(0, prefs.getInt("score_total", 0))
+        failing = false
+        controller.pause().resume()
+        idle()
+        assertTrue("walk@$past" in completed())
+        assertEquals(date.minusDays(1).toString(), prefs.getString("score_settled_until", null))
+        assertEquals(MigakeruLogic.pointsOf("walk") - 1, prefs.getInt("score_total", 0))
+    }
+
+    @Test
+    fun previousDayWithMissingHealthDataWaitsForLateRecord() {
+        val previous = date.minusDays(1)
+        setUp(start = previous, linked = true)
+        var arrives = false
+        val controller = launch(HealthReadSession { day, ids ->
+            when {
+                day != previous -> HealthDayRead()
+                arrives -> HealthDayRead(completed = ids)
+                else -> HealthDayRead(missing = ids)
+            }
+        })
+        assertEquals(previous.minusDays(1).toString(), prefs.getString("score_settled_until", null))
+        arrives = true
+        controller.pause().resume()
+        idle()
+        assertEquals(previous.toString(), prefs.getString("score_settled_until", null))
+        assertEquals(MigakeruLogic.pointsOf("walk"), prefs.getInt("score_total", 0))
+    }
+
+    @Test
+    fun disconnectCancelsPendingHealthWrite() {
+        setUp(linked = true)
+        val pending = CompletableDeferred<HealthDayRead>()
+        val activity = launch(HealthReadSession { _, _ -> pending.await() }).get()
+        activity.click("わたし")
+        activity.click("連携をやめる")
+        pending.complete(HealthDayRead(completed = setOf("walk")))
+        idle()
+        assertFalse(prefs.getBoolean("hc_linked", true))
+        assertTrue(completed().isEmpty())
+    }
+
+    @Test
+    fun manualCompletionKeepsItsSourceAndUndoDoesNotGetReapplied() {
+        setUp(linked = true)
+        var available = false
+        val controller = launch(HealthReadSession { _, ids ->
+            if (available) HealthDayRead(completed = ids) else HealthDayRead(missing = ids)
+        })
+        val activity = controller.get()
+        activity.completionRow().performClick()
+        available = true
+        controller.pause().resume()
+        idle()
+        assertFalse(activity.shows("自動チェック"))
+        val doneRow = views(activity.window.decorView).first {
+            it.isClickable && it.contentDescription?.toString()?.startsWith("完了：") == true
+        }
+        doneRow.performClick()
+        controller.pause().resume()
+        idle()
+        assertTrue(completed().isEmpty())
+    }
+
+    @Test
+    fun oneCompletionInBothShelvesPaysOnceAndAppearsOnceInMirror() {
+        val previous = date.minusDays(1)
+        setUp(start = previous, challenge = "plank")
+        prefs.edit().putStringSet("sky_bonus", setOf("plank@$previous"))
+            .putStringSet("done", setOf("plank@$previous")).apply()
+        val activity = launch().get()
+        val points = MigakeruLogic.pointsOf("plank")
+        assertEquals(points, prefs.getInt("score_total", -1))
+        activity.click("鏡")
+        assertTrue(activity.shows("+$points pt"))
+    }
+
+    @Test
+    fun alreadySettledDuplicateBonusIsCorrectedExactlyOnce() {
+        val previous = date.minusDays(1)
+        setUp(start = previous, challenge = "plank")
+        val points = MigakeruLogic.pointsOf("plank")
+        prefs.edit().putStringSet("sky_bonus", setOf("plank@$previous"))
+            .putStringSet("done", setOf("plank@$previous"))
+            .putString("score_settled_until", previous.toString()).putInt("score_total", points * 2).apply()
+        launch().pause().stop().destroy()
+        assertEquals(points, prefs.getInt("score_total", -1))
+        launch()
+        assertEquals(points, prefs.getInt("score_total", -1))
+    }
+
+    @Test
+    fun changingTabsKeepsTheOpenJournalDraft() {
+        setUp()
+        val activity = launch().get()
+        activity.click("鏡")
+        activity.click("今週の一言を書く")
+        views(activity.window.decorView).filterIsInstance<EditText>().first().setText("作業中のメモ")
+        activity.click("今日")
+        activity.click("鏡")
+        assertEquals("作業中のメモ", views(activity.window.decorView).filterIsInstance<EditText>().first().text.toString())
+        activity.click("一言を残す")
+        assertTrue(activity.shows("今週の一言：作業中のメモ"))
+    }
+
+    @Test
+    fun onboardingTrialCanBeRevisitedAndKeepsItsFirstChallenge() {
+        val activity = launch().get()
+        activity.click("次へ")
+        activity.click("からだを整えたい")
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+        activity.click("完了を試す")
+        val trial = views(activity.window.decorView).first {
+            it.isClickable && it.contentDescription?.toString() == "肩と首を回す"
+        }
+        trial.performClick()
+        val record = completed().single()
+        activity.click("‹ もどる")
+        activity.click("完了を試す")
+        activity.click("次へ")
+        activity.click("始める")
+        assertTrue(activity.shows("セット中 1"))
+        assertEquals(setOf(record.substringBefore('@')), prefs.getStringSet("ch_set", emptySet()))
+    }
+
+    @Test
+    fun forecastRequiresTheRequestedDateAndIncludesTheZone() {
+        val response = """
+            {"daily":{"time":["2026-11-27","2026-11-28"],"weather_code":[0,61],
+            "temperature_2m_max":[22,18],"temperature_2m_min":[12,10],"uv_index_max":[4,2],
+            "precipitation_probability_max":[0,80],"wind_speed_10m_max":[8,12]}}
+        """.trimIndent()
+        assertEquals(61, SkyWeather.parseResponse(response, date)?.code)
+        assertNull(SkyWeather.parseResponse(response, date.plusDays(1)))
+        assertNotNull(SkyWeather.parseResponse(response, date.minusDays(1)))
+        assertTrue(SkyWeather.url(1.0, 2.0, ZoneId.of("America/Los_Angeles")).contains("timezone=America%2FLos_Angeles"))
+    }
+}

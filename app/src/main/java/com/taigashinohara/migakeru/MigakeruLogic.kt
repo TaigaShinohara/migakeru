@@ -279,10 +279,8 @@ object MigakeruLogic {
 
     /**
      * Which challenges the day's health data proves done. Deliberately
-     * conservative: Health Connect cannot tell a squat from a plank, so
-     * the bodyweight set stays manual — an exercise session only proves
-     * 筋トレに行く. Sleep uses the near approximation from the design:
-     * a sleep session that started on the date (before midnight).
+     * conservative: the Health Connect reader filters by type and duration
+     * before preparing these facts. Specific bodyweight exercises remain manual.
      */
     fun autoDoneIds(facts: HealthFacts): Set<String> {
         val out = mutableSetOf<String>()
@@ -340,8 +338,10 @@ object MigakeruLogic {
             if (doneDate(e) != null && itemById(id) != null) pointsOf(id) else 0
         }
 
-    fun dayEarned(setIds: List<String>, doneIds: Set<String>): Int =
-        setIds.filter { it in doneIds }.sumOf { pointsOf(it) }
+    fun dayEarned(setIds: List<String>, doneIds: Set<String>, bonusId: String? = null): Int {
+        val earned = setIds.toSet().intersect(doneIds).sumOf { pointsOf(it) }
+        return if (bonusId != null && bonusId !in setIds && bonusId in doneIds) earned + pointsOf(bonusId) else earned
+    }
 
     // ---- v0.13.0: 今日の空 — the day's reason comes from outside ----
     //
@@ -436,8 +436,8 @@ object MigakeruLogic {
      * The day's settlement delta: done = +points, missed = a flat −1 each,
      * whatever the challenge (user's rule).
      */
-    fun dayDelta(setIds: List<String>, doneIds: Set<String>): Int =
-        setIds.sumOf { if (it in doneIds) pointsOf(it) else -1 }
+    fun dayDelta(setIds: List<String>, doneIds: Set<String>, bonusId: String? = null): Int =
+        dayEarned(setIds, doneIds, bonusId) - setIds.count { it !in doneIds }
 
     const val INITIAL_SLOTS = 3
     const val MAX_SLOTS = 6

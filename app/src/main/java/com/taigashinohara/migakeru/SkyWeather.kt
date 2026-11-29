@@ -3,7 +3,9 @@ package com.taigashinohara.migakeru
 import android.content.SharedPreferences
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import org.json.JSONObject
 
@@ -21,6 +23,7 @@ object SkyWeather {
 
     const val CACHE_KEY = "sky_cache"
     const val CACHE_AT_KEY = "sky_cache_at"
+    const val CACHE_ZONE_KEY = "sky_cache_zone"
 
     /** Fresh enough: same day and fetched within the last 3 hours. */
     private const val FRESH_MS = 3 * 60 * 60 * 1000L
@@ -54,36 +57,43 @@ object SkyWeather {
     }
 
     fun readCache(prefs: SharedPreferences): Pair<LocalDate, MigakeruLogic.DaySky>? =
-        parseCache(prefs.getString(CACHE_KEY, null))
+        if (prefs.getString(CACHE_ZONE_KEY, null) == ZoneId.systemDefault().id) {
+            parseCache(prefs.getString(CACHE_KEY, null))
+        } else null
 
     fun isFresh(prefs: SharedPreferences, today: LocalDate): Boolean {
         val cached = readCache(prefs) ?: return false
         if (cached.first != today) return false
         val at = prefs.getLong(CACHE_AT_KEY, 0L)
-        return System.currentTimeMillis() - at < FRESH_MS
+        return System.currentTimeMillis() - at in 0 until FRESH_MS
     }
 
-    fun writeCache(prefs: SharedPreferences, date: LocalDate, sky: MigakeruLogic.DaySky) {
+    fun writeCache(
+        prefs: SharedPreferences,
+        date: LocalDate,
+        sky: MigakeruLogic.DaySky,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ) {
         prefs.edit()
             .putString(CACHE_KEY, cacheString(date, sky))
             .putLong(CACHE_AT_KEY, System.currentTimeMillis())
+            .putString(CACHE_ZONE_KEY, zone.id)
             .apply()
     }
 
-    fun url(lat: Double, lon: Double): String =
+    fun url(lat: Double, lon: Double, zone: ZoneId): String =
         "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
             "&daily=weather_code,temperature_2m_max,temperature_2m_min,uv_index_max," +
             "precipitation_probability_max,wind_speed_10m_max" +
-            "&timezone=Asia%2FTokyo&forecast_days=1"
+            "&timezone=${URLEncoder.encode(zone.id, "UTF-8")}&forecast_days=1"
 
-    /** Parse the Open-Meteo daily block (first entry = today). */
-    fun parseResponse(json: String): MigakeruLogic.DaySky? = runCatching {
+    fun parseResponse(json: String, date: LocalDate): MigakeruLogic.DaySky? = runCatching {
         val daily = JSONObject(json).getJSONObject("daily")
-        fun arr(name: String) = daily.getJSONArray(name)
-        fun dbl(name: String): Double =
-            if (arr(name).isNull(0)) 0.0 else arr(name).getDouble(0)
-        fun int(name: String): Int =
-            if (arr(name).isNull(0)) 0 else arr(name).getInt(0)
+        val dates = daily.getJSONArray("time")
+        val index = (0 until dates.length()).firstOrNull { dates.optString(it) == date.toString() }
+            ?: return null
+        fun dbl(name: String) = daily.getJSONArray(name).getDouble(index)
+        fun int(name: String) = daily.getJSONArray(name).getInt(index)
         MigakeruLogic.DaySky(
             code = int("weather_code"),
             tempMax = dbl("temperature_2m_max"),
@@ -95,14 +105,15 @@ object SkyWeather {
     }.getOrNull()
 
     /** Blocking fetch — call off the main thread. Null on any failure. */
-    fun fetch(lat: Double, lon: Double): MigakeruLogic.DaySky? = runCatching {
-        val conn = URL(url(lat, lon)).openConnection() as HttpURLConnection
+    fun fetch(lat: Double, lon: Double, date: LocalDate, zone: ZoneId): MigakeruLogic.DaySky? = runCatching {
+        val conn = URL(url(lat, lon, zone)).openConnection() as HttpURLConnection
         conn.connectTimeout = 8000
         conn.readTimeout = 8000
+        conn.instanceFollowRedirects = false
         try {
             if (conn.responseCode != 200) return null
             val text = conn.inputStream.bufferedReader().use { it.readText() }
-            parseResponse(text)
+            parseResponse(text, date)
         } finally {
             conn.disconnect()
         }

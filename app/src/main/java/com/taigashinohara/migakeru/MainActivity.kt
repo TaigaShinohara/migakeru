@@ -1,21 +1,29 @@
 package com.taigashinohara.migakeru
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.location.Location
+import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowInsets
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -24,14 +32,27 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.widget.doAfterTextChanged
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 
@@ -94,7 +115,8 @@ class MainActivity : Activity() {
     private lateinit var tabButtons: List<Button>
     private var currentTab = 0
     private val scrollY = mutableMapOf<Int, Int>()
-    private var journalOpen = false
+    private var journalOpenKey: String? = null
+    private val journalDrafts = mutableMapOf<String, String>()
     private var weekOffset = 0
     private var openGuide = -1
     private var pendingCatalog = false
@@ -102,14 +124,26 @@ class MainActivity : Activity() {
     // v0.11.0: Health Connect auto-check plumbing.
     private val hcScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val hcSource by lazy { HealthConnectSource(this) }
+    internal var openHealthSession: suspend () -> HealthReadSession? = { hcSource.openSession() }
+    private var healthSync: Job? = null
+    private var healthSyncPending = false
+    private var healthPermissionMissing = false
+    private var healthRevocation: Job? = null
     private var mainShown = false
+    internal var now: () -> ZonedDateTime = { ZonedDateTime.now() }
+    private fun today(): LocalDate = now().toLocalDate()
+    private var displayedDate = today()
+    private var displayedZone = ZoneId.systemDefault()
+    private val dateChanges = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            refreshDate()
+        }
+    }
 
     // Onboarding state (mobile_onboarding skill; design v0.5 §5.5).
     private var obPage = 0
     private var obFocus: String? = null
-    private var obAnswerLabel = ""
     private var lastPraise = -1
-    private var trialDoneNow = false
     private lateinit var obContainer: FrameLayout
     private lateinit var obDots: LinearLayout
     private lateinit var obBackBtn: Button
@@ -133,6 +167,17 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        savedInstanceState?.let { state ->
+            currentTab = state.getInt("tab").coerceIn(0, 4)
+            weekOffset = state.getInt("week_offset")
+            openGuide = state.getInt("open_guide", -1)
+            journalOpenKey = state.getString("open_journal")
+            state.getBundle("journal_drafts")?.let { drafts ->
+                drafts.keySet().forEach { key -> drafts.getString(key)?.let { journalDrafts[key] = it } }
+            }
+            obPage = state.getInt("onboarding_page").coerceIn(0, OB_TOTAL - 1)
+            obFocus = state.getString("onboarding_focus")
+        }
         try {
             if (!prefs.getBoolean("ob_done", false)) {
                 showOnboarding()
@@ -144,25 +189,93 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        registerReceiver(dateChanges, IntentFilter().apply {
+            addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        })
+    }
+
     override fun onResume() {
         super.onResume()
-        refreshTodayAuto()
+        refreshDate()
+    }
+
+    override fun onStop() {
+        unregisterReceiver(dateChanges)
+        super.onStop()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("tab", currentTab)
+        outState.putInt("week_offset", weekOffset)
+        outState.putInt("open_guide", openGuide)
+        outState.putString("open_journal", journalOpenKey)
+        outState.putBundle("journal_drafts", Bundle().apply {
+            journalDrafts.forEach { (key, draft) -> putString(key, draft) }
+        })
+        outState.putInt("onboarding_page", obPage)
+        outState.putString("onboarding_focus", obFocus)
     }
 
     override fun onDestroy() {
+        cancelPendingAdvance()
         hcScope.cancel()
         super.onDestroy()
     }
 
-    /**
-     * v0.4.3: edge-to-edge draws under the status bar, so the top content
-     * (buddy row first) got clipped. Push the given view's content down by
-     * the system-bar inset, on top of its base top padding.
-     */
-    private fun applyTopInset(view: View, baseTopDp: Int, bottomDp: Int) {
-        view.setOnApplyWindowInsetsListener { v, insets ->
-            val bars = insets.getInsets(WindowInsets.Type.systemBars())
-            v.setPadding(bars.left, dp(baseTopDp) + bars.top, bars.right, dp(bottomDp))
+    private fun refreshDate() {
+        val today = today()
+        val zone = ZoneId.systemDefault()
+        val changed = displayedDate != today || displayedZone != zone
+        displayedDate = today
+        displayedZone = zone
+        if (!mainShown) {
+            if (changed && ::obContainer.isInitialized && obPage == OB_TRIAL) renderObPage(obPage)
+            return
+        }
+        if (changed) {
+            healthSync?.cancel()
+            skyJob?.cancel()
+        }
+        val settled = refreshProgress(today)
+        if (changed || settled) showScreen(currentTab)
+        maybeFetchSky()
+    }
+
+    // View listeners capture the date that was displayed. Discard a stale
+    // tap if the date changes before a system broadcast or resume arrives.
+    private fun isCurrentDate(date: LocalDate): Boolean {
+        if (date == today()) return true
+        refreshDate()
+        Toast.makeText(this, "日付が変わったよ。今日の分をタップしてね", Toast.LENGTH_SHORT).show()
+        return false
+    }
+
+    private fun applyTopInset(
+        view: View,
+        baseTopDp: Int,
+        bottomDp: Int,
+        sidesDp: Int = 0,
+        padBottomInset: Boolean = false,
+    ) {
+        ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(dp(sidesDp) + bars.left, dp(baseTopDp) + bars.top, dp(sidesDp) + bars.right,
+                dp(bottomDp) + if (padBottomInset) bars.bottom else 0)
+            insets
+        }
+    }
+
+    private fun applyBottomInset(view: View, sidesDp: Int = 0, bottomDp: Int = 0) {
+        ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val layout = v.layoutParams as FrameLayout.LayoutParams
+            layout.setMargins(dp(sidesDp) + bars.left, 0, dp(sidesDp) + bars.right, dp(bottomDp) + bars.bottom)
+            v.layoutParams = layout
             insets
         }
     }
@@ -223,18 +336,13 @@ class MainActivity : Activity() {
     }
 
     private fun showMain() {
-        // v0.7.0: first run of the challenge system, then settle past days
-        // before anything renders, so score/slots are already current.
-        // v0.11.0: when Health Connect is linked, settlement waits until
-        // the unsettled days' health data is merged in (async, below), so
-        // a day the app was never opened still gets its auto-checks.
-        initChallengeSystem()
-        val deferSettle = hcLinked()
-        if (!deferSettle) settlePastDays()
+        displayedDate = today()
+        displayedZone = ZoneId.systemDefault()
+        initChallengeSystem(displayedDate)
+        repairDuplicateBonusPoints()
         mainShown = true
-        // v0.13.0: refresh the sky in the background (no-op without the
-        // location permission or with a fresh cache).
-        maybeFetchSky()
+        // Initial rendering happens after local settlement.
+        if (!hcLinked()) settlePastDays(displayedDate.minusDays(1))
         val root = FrameLayout(this)
         root.addView(backgroundLayer(), FrameLayout.LayoutParams(-1, -1))
 
@@ -246,7 +354,7 @@ class MainActivity : Activity() {
         // content keeps clear of it via bottom padding.
         content = FrameLayout(this)
         content.setPadding(0, 0, 0, dp(92))
-        applyTopInset(content, 0, 92)
+        applyTopInset(content, 0, 92, padBottomInset = true)
         root.addView(content, FrameLayout.LayoutParams(-1, -1))
 
         // Tab bar: one reading-glass surface (dark-side tint), floating.
@@ -277,15 +385,13 @@ class MainActivity : Activity() {
             tabBar.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
         root.addView(tabBar, barLp)
+        applyBottomInset(tabBar, sidesDp = 12, bottomDp = 12)
         setContentView(root)
-        showScreen(0)
-        if (pendingCatalog) {
-            // Fresh from onboarding: the first thing is picking his own 3.
-            pendingCatalog = false
-            showScreen(4)
-        }
+        showScreen(if (pendingCatalog) 4 else currentTab)
+        pendingCatalog = false
         selfCheck(root, "main")
-        if (deferSettle) syncHealthThenSettle()
+        if (hcLinked()) refreshProgress(displayedDate)
+        maybeFetchSky()
     }
 
     /** Standard base: navy gradient + blurred brand lights (approximation). */
@@ -329,15 +435,25 @@ class MainActivity : Activity() {
         val set = doneSet()
         val key = "$itemId@${date.format(dateFmt)}"
         if (done) set.add(key) else set.remove(key)
-        prefs.edit().putStringSet("done", set).apply()
+        val editor = prefs.edit().putStringSet("done", set)
+        if (itemId in HealthConnectSource.autoChallengeIds) {
+            val off = hcOffSet()
+            val auto = hcAutoSet()
+            if (done) off.remove(key) else off.add(key)
+            auto.remove(key)
+            editor.putStringSet("hc_off", off).putStringSet("hc_auto", auto)
+        }
+        editor.apply()
     }
 
     private fun doneDatesFor(itemId: String): List<LocalDate> =
         doneSet().filter { it.startsWith("$itemId@") }
             .mapNotNull { runCatching { LocalDate.parse(it.substringAfter("@"), dateFmt) }.getOrNull() }
 
-    private fun doneCountOn(date: LocalDate): Int =
-        doneSet().count { it.endsWith("@${date.format(dateFmt)}") }
+    private fun completionsOn(date: LocalDate): Set<String> {
+        val suffix = "@${date.format(dateFmt)}"
+        return doneSet().filter { it.endsWith(suffix) }.map { it.substringBeforeLast('@') }.toSet()
+    }
 
     /** Ever-graduated item ids — the permanent badge record （わたし画面）. */
     private fun badges(): Set<String> = prefs.getStringSet("graduated", emptySet()) ?: emptySet()
@@ -357,75 +473,95 @@ class MainActivity : Activity() {
     private fun hcOffSet(): MutableSet<String> =
         prefs.getStringSet("hc_off", emptySet())?.toMutableSet() ?: mutableSetOf()
 
-    /**
-     * Merge one day's health facts into the done record. Only adds, only
-     * for challenges in that day's set, and never overrides a manual undo.
-     * Returns true when anything changed.
-     */
-    private fun mergeAutoDone(date: LocalDate, facts: MigakeruLogic.HealthFacts): Boolean {
-        val candidates = MigakeruLogic.autoDoneIds(facts) intersect setForDate(date).toSet()
-        if (candidates.isEmpty()) return false
+    private fun mergeAutoDone(date: LocalDate, ids: Set<String>): Boolean {
+        if (!hcLinked() || ids.isEmpty()) return false
+        val wanted = autoCandidates(date) intersect ids
+        if (wanted.isEmpty()) return false
+        val keys = wanted.map { "$it@${date.format(dateFmt)}" }
+        prefs.edit()
+            .putStringSet("done", doneSet() + keys)
+            .putStringSet("hc_auto", hcAutoSet() + keys)
+            .apply()
+        return true
+    }
+
+    private fun autoCandidates(date: LocalDate): Set<String> {
         val off = hcOffSet()
-        val auto = hcAutoSet()
+        val done = completionsOn(date)
+        return setForDate(date).filterTo(mutableSetOf()) {
+            it in HealthConnectSource.autoChallengeIds && it !in done && "$it@${date.format(dateFmt)}" !in off
+        }
+    }
+
+    private fun refreshProgress(today: LocalDate): Boolean {
+        if (!hcLinked()) return settlePastDays(today.minusDays(1))
+        if (healthSync?.isActive == true) return false
+        healthSync = hcScope.launch { syncHealthThenSettle(today) }
+        return false
+    }
+
+    private suspend fun syncHealthThenSettle(today: LocalDate) {
+        val start = settledUntil() ?: return
+        val linkedFrom = prefs.getString("hc_linked_from", null)
+            ?.let { runCatching { LocalDate.parse(it, dateFmt) }.getOrNull() }
+        val session = openHealthSession()
         var changed = false
-        for (id in candidates) {
-            val key = "$id@${date.format(dateFmt)}"
-            if (key in off) continue
-            if (!isDone(id, date)) {
-                setDone(id, date, true)
-                changed = true
-            }
-            if (auto.add(key)) changed = true
-        }
-        if (changed) prefs.edit().putStringSet("hc_auto", auto).apply()
-        return changed
-    }
 
-    /** Startup (linked only): merge every unsettled day + today, then settle. */
-    private fun syncHealthThenSettle() {
-        hcScope.launch {
-            runCatching {
-                val client = hcSource.clientOrNull() ?: return@runCatching
-                if (hcSource.grantedPermissions(client).isEmpty()) {
-                    // Permissions were revoked in the Health Connect app.
-                    prefs.edit().putBoolean("hc_linked", false).apply()
-                    return@runCatching
-                }
-                val yesterday = LocalDate.now().minusDays(1)
-                var day = runCatching {
-                    LocalDate.parse(prefs.getString("score_settled_until", "") ?: "", dateFmt)
-                }.getOrNull()?.plusDays(1)
-                var guard = 0
-                while (day != null && !day.isAfter(yesterday) && guard < 400) {
-                    mergeAutoDone(day, hcSource.factsFor(client, day))
-                    day = day.plusDays(1)
-                    guard++
-                }
-                mergeAutoDone(LocalDate.now(), hcSource.factsFor(client, LocalDate.now()))
+        suspend fun read(date: LocalDate): HealthDayRead {
+            if (linkedFrom != null && date.isBefore(linkedFrom)) return HealthDayRead()
+            val candidates = autoCandidates(date)
+            if (candidates.isEmpty()) return HealthDayRead()
+            val result = session?.read(date, candidates) ?: HealthDayRead(failed = candidates)
+            currentCoroutineContext().ensureActive()
+            if (hcLinked() && today == today()) {
+                changed = mergeAutoDone(date, result.completed) || changed
             }
-            settlePastDays()
-            if (mainShown) showScreen(currentTab)
+            return result
         }
-    }
 
-    /** onResume refresh: today's numbers may have moved since this morning. */
-    private fun refreshTodayAuto() {
-        if (!hcLinked() || !mainShown) return
-        hcScope.launch {
-            val changed = runCatching {
-                val client = hcSource.clientOrNull() ?: return@runCatching false
-                mergeAutoDone(LocalDate.now(), hcSource.factsFor(client, LocalDate.now()))
-            }.getOrDefault(false)
-            if (changed && mainShown) showScreen(currentTab)
+        var through = start
+        val yesterday = today.minusDays(1)
+        var waiting = false
+        for (index in 0 until MAX_SETTLEMENT_DAYS) {
+            val date = through.plusDays(1)
+            if (date.isAfter(yesterday)) break
+            val result = read(date)
+            val unresolved = autoCandidates(date)
+            // Overnight sources can publish the previous day's data late.
+            // A successful empty read for an older day can be settled.
+            if (result.failed.any { it in unresolved } ||
+                (date == yesterday && result.missing.any { it in unresolved })
+            ) {
+                waiting = true
+                break
+            }
+            through = date
         }
+
+        // An older pending day must not delay recent automatic checks.
+        if (waiting && through.plusDays(1).isBefore(yesterday)) read(yesterday)
+        val todaysRead = read(today)
+        if (!hcLinked() || today != today()) return
+        val settled = settlePastDays(through)
+        val pending = waiting || todaysRead.failed.isNotEmpty()
+        val missingPermission = session?.hasReadPermission == false
+        val statusChanged = healthSyncPending != pending || healthPermissionMissing != missingPermission
+        healthSyncPending = pending
+        healthPermissionMissing = missingPermission
+        if (mainShown && (changed || settled || statusChanged)) showScreen(currentTab)
     }
 
     private fun requestHealthPermissions() {
-        if (hcSource.clientOrNull() == null) {
+        if (healthRevocation?.isActive == true) {
+            Toast.makeText(this, "連携解除を処理中です", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val requested = hcSource.requestablePermissions()
+        if (requested.isEmpty()) {
             Toast.makeText(this, "Health Connect が見つからなかった", Toast.LENGTH_SHORT).show()
             return
         }
-        val intent = hcSource.permissionContract().createIntent(this, HealthConnectSource.PERMISSIONS)
+        val intent = hcSource.permissionContract().createIntent(this, requested)
         @Suppress("DEPRECATION")
         startActivityForResult(intent, REQ_HC_PERMISSIONS)
     }
@@ -438,19 +574,31 @@ class MainActivity : Activity() {
             hcSource.permissionContract().parseResult(resultCode, data)
         }.getOrDefault(emptySet())
         if (granted.isNotEmpty()) {
-            prefs.edit().putBoolean("hc_linked", true).apply()
-            Toast.makeText(this, "連携したよ。今日の分から自動チェックする", Toast.LENGTH_SHORT).show()
-            hcScope.launch {
-                runCatching {
-                    val client = hcSource.clientOrNull() ?: return@runCatching
-                    mergeAutoDone(LocalDate.now(), hcSource.factsFor(client, LocalDate.now()))
-                }
-                if (mainShown) showScreen(currentTab)
-            }
+            val editor = prefs.edit().putBoolean("hc_linked", true)
+            if (!hcLinked()) editor.putString("hc_linked_from", today().format(dateFmt))
+            editor.apply()
+            healthSync?.cancel()
+            refreshDate()
+            Toast.makeText(this, "許可された項目を自動チェックするよ", Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(this, "許可されなかったから、連携はお休み", Toast.LENGTH_SHORT).show()
-            if (mainShown) showScreen(currentTab)
         }
+        if (mainShown) showScreen(currentTab)
+    }
+
+    private fun disconnectHealth() {
+        healthSync?.cancel()
+        healthSyncPending = false
+        healthPermissionMissing = false
+        prefs.edit().putBoolean("hc_linked", false).remove("hc_linked_from").apply()
+        healthRevocation = hcScope.launch {
+            val revoked = hcSource.revokePermissions()
+            val message = if (revoked) "連携をやめて、読み取り権限を解除したよ"
+                else "連携を停止しました。権限は Health Connect の設定で確認できます"
+            Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+        }
+        refreshDate()
+        showScreen(3)
     }
 
     /** Most recent completion day before [today]; null if none yet. */
@@ -476,8 +624,9 @@ class MainActivity : Activity() {
         }.toMap()
 
     private fun saveChallengeSet(ids: List<String>) {
-        val today = LocalDate.now()
+        val today = today()
         val history = challengeHistory() + (today to ids)
+        val checkNow = ids.any { it !in challengeSet() && it in HealthConnectSource.autoChallengeIds }
         val editor = prefs.edit()
             .putStringSet("ch_set", ids.toSet())
             .putStringSet(
@@ -487,6 +636,10 @@ class MainActivity : Activity() {
         // Filling the last free slot ends the unlock celebration.
         if (ids.size >= slotCount()) editor.putBoolean("ch_unlock_pending", false)
         editor.apply()
+        if (checkNow && hcLinked()) {
+            healthSync?.cancel()
+            refreshProgress(today)
+        }
     }
 
     /** The challenge set that was in effect on [date] (empty before v0.7.0). */
@@ -505,9 +658,8 @@ class MainActivity : Activity() {
      * their own 3 in the catalog. Settlement starts from the install
      * day — past days are never judged by rules that did not exist.
      */
-    private fun initChallengeSystem() {
+    private fun initChallengeSystem(today: LocalDate) {
         if (prefs.getBoolean("ch_init", false)) return
-        val today = LocalDate.now()
         val editor = prefs.edit().putBoolean("ch_init", true)
         if (!prefs.contains("ch_set") && !prefs.getBoolean("ch_fresh", false)) {
             val defaults = legacyTodayPicks(today).map { it.id }
@@ -528,31 +680,23 @@ class MainActivity : Activity() {
      * challenge, done = +its points, missed = −1 flat. All-done days feed
      * the slot-unlock streak. Idempotent — settled_until only moves on.
      */
-    private fun settlePastDays() {
-        val yesterday = LocalDate.now().minusDays(1)
-        var cursor = runCatching {
-            LocalDate.parse(prefs.getString("score_settled_until", "") ?: "", dateFmt)
-        }.getOrNull() ?: return
-        if (!cursor.isBefore(yesterday)) return
+    private fun settledUntil(): LocalDate? =
+        prefs.getString("score_settled_until", null)?.let { runCatching { LocalDate.parse(it, dateFmt) }.getOrNull() }
+
+    private fun settlePastDays(through: LocalDate): Boolean {
+        var cursor = settledUntil() ?: return false
+        if (!cursor.isBefore(through)) return false
         var score = scoreTotal()
         var state = MigakeruLogic.UnlockState(
             slotCount(), unlockStreak(), prefs.getBoolean("ch_unlock_pending", false),
         )
         var day = cursor.plusDays(1)
         var guard = 0
-        while (!day.isAfter(yesterday) && guard < 400) {
+        while (!day.isAfter(through) && guard < MAX_SETTLEMENT_DAYS) {
             val set = setForDate(day)
-            if (set.isNotEmpty()) {
-                val doneIds = set.filter { isDone(it, day) }.toSet()
-                score += MigakeruLogic.dayDelta(set, doneIds)
-                state = MigakeruLogic.applySettledDay(state, doneIds.size == set.size)
-            }
-            // v0.13.0: a sky bonus can only ever add — done pays its
-            // points, a miss costs nothing (it was never the user's set).
-            val bonus = skyBonusFor(day)
-            if (bonus != null && isDone(bonus, day)) {
-                score += MigakeruLogic.pointsOf(bonus)
-            }
+            val doneIds = completionsOn(day)
+            score += MigakeruLogic.dayDelta(set, doneIds, skyBonusFor(day))
+            state = MigakeruLogic.applySettledDay(state, set.isNotEmpty() && doneIds.containsAll(set))
             cursor = day
             day = day.plusDays(1)
             guard++
@@ -564,13 +708,27 @@ class MainActivity : Activity() {
             .putBoolean("ch_unlock_pending", state.pendingUnlock)
             .putString("score_settled_until", cursor.format(dateFmt))
             .apply()
+        return true
+    }
+
+    /** Older builds booked a completed bonus twice if it was also in the set. */
+    private fun repairDuplicateBonusPoints() {
+        if (prefs.getBoolean("score_unique_bonus", false)) return
+        val through = settledUntil() ?: return
+        val excess = skyBonusSet().sumOf { entry ->
+            val date = runCatching { LocalDate.parse(entry.substringAfterLast('@'), dateFmt) }.getOrNull()
+            val id = entry.substringBeforeLast('@')
+            if (date != null && !date.isAfter(through) && id in setForDate(date) && isDone(id, date)) {
+                MigakeruLogic.pointsOf(id)
+            } else 0
+        }
+        prefs.edit().putBoolean("score_unique_bonus", true).putInt("score_total", scoreTotal() - excess).apply()
     }
 
     // ---------- v0.13.0: 今日の空 ----------
 
     private fun skyPermissionGranted(): Boolean =
-        checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
-            android.content.pm.PackageManager.PERMISSION_GRANTED
+        checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     /** Sky bonuses ever added, as "id@yyyy-MM-dd" entries. */
     private fun skyBonusSet(): MutableSet<String> =
@@ -581,37 +739,109 @@ class MainActivity : Activity() {
             ?.substringBeforeLast('@')
 
     private fun addSkyBonus(id: String, date: LocalDate) {
+        if (skyBonusFor(date) != null || id in challengeSet()) return
         val set = skyBonusSet()
         set.add("$id@${date.format(dateFmt)}")
         prefs.edit().putStringSet("sky_bonus", set).apply()
     }
 
-    private var skyFetching = false
+    private var skyJob: Job? = null
+    private var skyError: String? = null
 
-    /**
-     * Refresh the forecast when the cache is stale. Fail-soft at every
-     * step: no permission, no last-known location, no network — the sky
-     * card just stays away and the app is exactly as it was.
-     */
+    private fun skyEnabled(): Boolean = prefs.getBoolean("sky_enabled", false)
+
+    private fun enableSky() {
+        AlertDialog.Builder(this)
+            .setTitle("今日の空を使いますか？")
+            .setMessage("天気の取得時に、概算位置の緯度・経度と端末のタイムゾーンを Open-Meteo へ送ります。わたし画面でいつでも停止できます。")
+            .setNegativeButton("やめる", null)
+            .setPositiveButton("天気を使う") { _, _ ->
+                if (skyPermissionGranted()) {
+                    turnOnSky()
+                } else {
+                    requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION), REQ_SKY)
+                }
+            }
+            .show()
+    }
+
+    private fun turnOnSky() {
+        prefs.edit().putBoolean("sky_enabled", true).remove("sky_invite_off").apply()
+        maybeFetchSky()
+        showScreen(currentTab)
+    }
+
+    private fun turnOffSky() {
+        skyJob?.cancel()
+        skyError = null
+        prefs.edit()
+            .putBoolean("sky_enabled", false)
+            .putBoolean("sky_invite_off", true)
+            .remove(SkyWeather.CACHE_KEY)
+            .remove(SkyWeather.CACHE_AT_KEY)
+            .remove(SkyWeather.CACHE_ZONE_KEY)
+            .apply()
+    }
+
     private fun maybeFetchSky() {
-        if (!skyPermissionGranted() || skyFetching) return
-        val today = LocalDate.now()
+        if (!skyEnabled() || !skyPermissionGranted() || skyJob?.isActive == true) return
+        val today = today()
+        val zone = ZoneId.systemDefault()
         if (SkyWeather.isFresh(prefs, today)) return
-        val lm = getSystemService(LOCATION_SERVICE) as? android.location.LocationManager ?: return
-        val loc = runCatching {
-            lm.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER)
-                ?: lm.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER)
-        }.getOrNull() ?: return
-        skyFetching = true
-        hcScope.launch {
-            val sky = withContext(Dispatchers.IO) {
-                SkyWeather.fetch(loc.latitude, loc.longitude)
+        skyError = null
+        skyJob = hcScope.launch {
+            val location = weatherLocation()
+            if (!skyEnabled() || !skyPermissionGranted() || today() != today || ZoneId.systemDefault() != zone) {
+                return@launch
             }
-            skyFetching = false
-            if (sky != null) {
-                SkyWeather.writeCache(prefs, today, sky)
-                if (mainShown && currentTab == 0) showScreen(0)
+            if (location == null) {
+                skyError = "現在地を取得できません。位置情報を確認して、もう一度試せます。"
+            } else {
+                val forecast = withContext(Dispatchers.IO) {
+                    SkyWeather.fetch(location.latitude, location.longitude, today, zone)
+                }
+                if (!skyEnabled() || !skyPermissionGranted() || today() != today || ZoneId.systemDefault() != zone) {
+                    return@launch
+                }
+                if (forecast != null) SkyWeather.writeCache(prefs, today, forecast, zone)
+                else skyError = "予報を取得できません。通信状態を確認して、もう一度試せます。"
             }
+            if (mainShown && currentTab == 0) showScreen(0)
+        }
+    }
+
+    private suspend fun weatherLocation(): Location? {
+        if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) return null
+        val manager = getSystemService(LocationManager::class.java) ?: return null
+        return try {
+            val providers = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)
+            val now = SystemClock.elapsedRealtimeNanos()
+            val latest = providers.mapNotNull { provider ->
+                try {
+                    manager.getLastKnownLocation(provider)
+                } catch (_: SecurityException) {
+                    null
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
+            }.filter { now - it.elapsedRealtimeNanos in 0L..7_200_000_000_000L }
+                .maxByOrNull { it.elapsedRealtimeNanos }
+            if (latest != null) return latest
+
+            val provider = providers.firstOrNull { manager.isProviderEnabled(it) } ?: return null
+            withTimeoutOrNull(5_000) {
+                suspendCancellableCoroutine { continuation ->
+                    val signal = CancellationSignal()
+                    continuation.invokeOnCancellation { signal.cancel() }
+                    LocationManagerCompat.getCurrentLocation(
+                        manager, provider, signal, ContextCompat.getMainExecutor(this@MainActivity),
+                    ) { continuation.resume(it) }
+                }
+            }
+        } catch (_: SecurityException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
         }
     }
 
@@ -622,12 +852,11 @@ class MainActivity : Activity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != REQ_SKY) return
-        if (grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            maybeFetchSky()
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            turnOnSky()
         } else {
-            Toast.makeText(this, "天気はお休みでいくね", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "位置情報の許可がないので、天気はお休み", Toast.LENGTH_SHORT).show()
         }
-        if (mainShown) showScreen(currentTab)
     }
 
     /** v0.7.0: the old auto-picks survive only as an upgrader's first set. */
@@ -779,6 +1008,7 @@ class MainActivity : Activity() {
         tabButtons.forEachIndexed { i, b ->
             // The catalog (4) belongs to the 今日 tab visually.
             val selected = i == index || (index == 4 && i == 0)
+            b.isSelected = selected
             b.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             // Selected = gold gradient pill + near-black bold text (design A).
             b.setTextColor(if (selected) goldDark else Color.rgb(0xBD, 0xBD, 0xC6))
@@ -810,16 +1040,15 @@ class MainActivity : Activity() {
     }
 
     // ---------- オンボーディング (design v0.5 §5.5, mobile_onboarding skill) ----------
-    // 11 pages, one claim each: hook / choice / match / identity / value /
-    // step x3 / trial (real first item) / expectation / connect.
-    // Choice and its result live on separate pages; reactions play on the
-    // current page first, then a pause, then the page changes.
+    // Hook, focus, scoring, first completion, then challenge selection.
 
     private companion object {
-        const val OB_TOTAL = 11
+        const val OB_TOTAL = 5
+        const val OB_TRIAL = 3
         const val REQ_HC_PERMISSIONS = 4110
         /** v0.13.0: request code for the coarse-location (sky) permission. */
         const val REQ_SKY = 7013
+        private const val MAX_SETTLEMENT_DAYS = 400
     }
 
     private fun showOnboarding() {
@@ -830,11 +1059,7 @@ class MainActivity : Activity() {
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(12), dp(12), dp(12), 0)
-            setOnApplyWindowInsetsListener { v, insets ->
-                val bars = insets.getInsets(WindowInsets.Type.systemBars())
-                v.setPadding(dp(12), dp(12) + bars.top, dp(12), 0)
-                insets
-            }
+            applyTopInset(this, 12, 0, sidesDp = 12)
         }
         fun topBtn(text: String) = Button(this).apply {
             this.text = text
@@ -853,7 +1078,7 @@ class MainActivity : Activity() {
         top.addView(obSkipBtn)
         obContainer = FrameLayout(this)
         obContainer.setPadding(0, dp(60), 0, dp(56))
-        applyTopInset(obContainer, 60, 56)
+        applyTopInset(obContainer, 60, 56, padBottomInset = true)
         root.addView(obContainer, FrameLayout.LayoutParams(-1, -1))
         root.addView(top, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
         obDots = LinearLayout(this).apply {
@@ -862,8 +1087,9 @@ class MainActivity : Activity() {
             setPadding(0, dp(8), 0, dp(20))
         }
         root.addView(obDots, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        applyBottomInset(obDots)
         setContentView(root)
-        renderObPage(0)
+        renderObPage(obPage)
         selfCheck(root, "ob")
     }
 
@@ -965,13 +1191,19 @@ class MainActivity : Activity() {
         )
         prefs.edit()
             .putBoolean("ob_done", true)
-            .putInt("ob_version", 1)
+            .putInt("ob_version", 2)
             .putBoolean("intro_done", true)
             .putString("ob_focus", obFocus ?: "")
             // v0.7.0: a brand-new user picks his own first set (no defaults).
             .putBoolean("ch_fresh", true)
             .apply()
-        if (quiet) Toast.makeText(this, "あとで、本体で案内するね", Toast.LENGTH_SHORT).show()
+        val today = today()
+        val trial = prefs.getString("ob_trial_id", null)
+        if (trial != null && prefs.getString("ob_trial_date", null) == today.toString() && isDone(trial, today)) {
+            saveChallengeSet(listOf(trial))
+        }
+        prefs.edit().remove("ob_trial_id").remove("ob_trial_date").apply()
+        if (quiet) Toast.makeText(this, "チャレンジは後からでも選べるよ", Toast.LENGTH_SHORT).show()
         pendingCatalog = true
         showMain()
     }
@@ -984,38 +1216,6 @@ class MainActivity : Activity() {
         background = card()
         setPadding(dp(16), dp(16), dp(16), dp(16))
         setOnClickListener { v -> onClick(v) }
-    }
-
-    private fun miniRow(pillar: String, sample: String, doneMark: Boolean = false): LinearLayout {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = card(doneMark)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-        }
-        val mark = TextView(this).apply {
-            text = if (doneMark) "✓" else ""
-            textSize = 15f
-            gravity = Gravity.CENTER
-            setTextColor(white)
-            if (doneMark) typeface = Typeface.DEFAULT_BOLD
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                if (doneMark) setColor(orange) else setStroke(dp(2), Color.argb(170, 0xD4, 0xAF, 0x37))
-            }
-            layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
-        }
-        row.addView(mark)
-        val texts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), 0, 0, 0)
-        }
-        val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        chipRow.addView(pillarChip(pillar))
-        texts.addView(chipRow)
-        texts.addView(label(sample, 15f, ink, bold = true))
-        row.addView(texts)
-        return row
     }
 
     private fun buildObPage(page: LinearLayout, idx: Int) {
@@ -1059,10 +1259,9 @@ class MainActivity : Activity() {
                 page.addView(label("選んだ内容で、最初の提案が少し変わる。", 15f, paleBlue), fullLp(8))
                 val praise = label("", 15f, white, bold = true).apply { alpha = 0f }
                 var chosen = false
-                fun choose(v: View, answer: String, pillar: String?) {
+                fun choose(v: View, pillar: String?) {
                     if (chosen) return
                     chosen = true
-                    obAnswerLabel = answer
                     obFocus = pillar
                     bounce(v)
                     haptic(v, true)
@@ -1070,89 +1269,25 @@ class MainActivity : Activity() {
                     praise.animate().alpha(1f).setDuration(200).start()
                     scheduleAdvance(2)
                 }
-                page.addView(choiceButton("からだを整えたい") { v -> choose(v, "からだを整えたい", Item.KARADA) }, fullLp(24))
-                page.addView(choiceButton("見た目を整えたい") { v -> choose(v, "見た目を整えたい", Item.MITAME) }, fullLp(12))
-                page.addView(choiceButton("まだわからない") { v -> choose(v, "まだわからない", null) }, fullLp(12))
+                page.addView(choiceButton("からだを整えたい") { v -> choose(v, Item.KARADA) }, fullLp(24))
+                page.addView(choiceButton("見た目を整えたい") { v -> choose(v, Item.MITAME) }, fullLp(12))
+                page.addView(choiceButton("まだわからない") { v -> choose(v, null) }, fullLp(12))
                 page.addView(praise, fullLp(24))
             }
-            2 -> { // マッチ宣言（結果は別ページ）
-                when (obFocus) {
-                    Item.KARADA -> {
-                        page.addView(label("「からだを整えたい」、あなたには。", 17f, paleBlue))
-                        page.addView(label("ミガケルが、ぴったり。", 26f, white, bold = true), fullLp(8))
-                        page.addView(label("チャレンジを自分で3つ選んで、毎日こなしていく。気になる柱のチャレンジは、カタログで先に並べておく。", 15f, paleBlue), fullLp(8))
-                    }
-                    Item.MITAME -> {
-                        page.addView(label("「見た目を整えたい」、あなたには。", 17f, paleBlue))
-                        page.addView(label("ミガケルが、ぴったり。", 26f, white, bold = true), fullLp(8))
-                        page.addView(label("チャレンジを自分で3つ選んで、毎日こなしていく。気になる柱のチャレンジは、カタログで先に並べておく。", 15f, paleBlue), fullLp(8))
-                    }
-                    else -> {
-                        page.addView(label("まだ決めなくて、大丈夫。", 17f, paleBlue))
-                        page.addView(label("様子見からで、ぴったり。", 26f, white, bold = true), fullLp(8))
-                        page.addView(label("チャレンジを自分で3つ選ぶところから。気になったものを課せばいい。", 15f, paleBlue), fullLp(8))
-                    }
-                }
-                page.addView(primaryButton("次へ") { renderObPage(3) }, fullLp(32))
+            2 -> {
+                page.addView(label("自分のペースで選ぶ。", 26f, white, bold = true))
+                page.addView(label(
+                    "チャレンジは初めに最大3つ。${obFocus?.let { "$it の候補を先に並べるよ。" }.orEmpty()}",
+                    15f, paleBlue,
+                ), fullLp(8))
+                page.addView(label(
+                    "セット中は毎日、完了分のポイントを獲得。未完了は1件 −1 pt（アプリを開かなかった日も）。休む日は外せるよ。",
+                    15f, ink,
+                ), fullLp(24))
+                page.addView(primaryButton("完了を試す") { renderObPage(OB_TRIAL) }, fullLp(32))
             }
-            3 -> { // アイデンティティ
-                page.addView(label("ミガケルは、自分のチャレンジを毎日こなすアプリ。", 26f, white, bold = true))
-                page.addView(label("選ぶのは最初だけ。あとは毎日こなすだけ。", 15f, paleBlue), fullLp(8))
-                page.addView(miniRow(Item.KARADA, "筋トレに行く"), fullLp(24))
-                page.addView(miniRow(Item.MITAME, "爪を整える"), fullLp(12))
-                page.addView(miniRow(Item.KOKORO, "瞑想 10分"), fullLp(12))
-                page.addView(primaryButton("次へ") { renderObPage(4) }, fullLp(32))
-            }
-            4 -> { // 価値：持ち越さない
-                page.addView(label("できなかった日は、持ち越さない。", 26f, white, bold = true))
-                page.addView(label("昨日の分が、今日に積まれることはない。", 15f, paleBlue), fullLp(8))
-                page.addView(label("昨日", 13f, paleBlue), fullLp(24))
-                page.addView(label("○ ○ ○", 17f, Color.argb(140, 0xD4, 0xAF, 0x37)))
-                page.addView(label("今日", 13f, paleBlue), fullLp(16))
-                page.addView(label("● ○ ○", 17f, orange))
-                page.addView(primaryButton("次へ") { renderObPage(5) }, fullLp(32))
-            }
-            5 -> { // ステップ1
-                page.addView(label("開く。自分のチャレンジが出ている。", 26f, white, bold = true))
-                page.addView(label("ステップ 1 / 3", 13f, paleBlue), fullLp(8))
-                page.addView(miniRow(Item.KARADA, "歩く（目安 8,000歩）"), fullLp(24))
-                page.addView(miniRow(Item.MITAME, "肌を保湿する"), fullLp(12))
-                page.addView(miniRow(Item.KOKORO, "ジャーナルを1行書く"), fullLp(12))
-                page.addView(primaryButton("次へ") { renderObPage(6) }, fullLp(32))
-            }
-            6 -> { // ステップ2
-                page.addView(label("できたら、タップ。", 26f, white, bold = true))
-                page.addView(label("ステップ 2 / 3", 13f, paleBlue), fullLp(8))
-                page.addView(miniRow(Item.KARADA, "筋トレに行く", doneMark = true), fullLp(24))
-                page.addView(label("それだけ。時刻も時間も、入力しない。", 15f, paleBlue), fullLp(16))
-                page.addView(primaryButton("次へ") { renderObPage(7) }, fullLp(32))
-            }
-            7 -> { // ステップ3
-                page.addView(label("週に1回、鏡で量を見る。", 26f, white, bold = true))
-                page.addView(label("ステップ 3 / 3", 13f, paleBlue), fullLp(8))
-                val week = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    background = card()
-                    setPadding(dp(16), dp(12), dp(16), dp(12))
-                }
-                val counts = listOf(2, 3, 1, 3, 2, 0, 0)
-                for (d in 0..6) {
-                    val row = LinearLayout(this).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        setPadding(0, dp(4), 0, dp(4))
-                    }
-                    row.addView(label("月火水木金土日"[d].toString(), 15f, ink, bold = true))
-                    row.addView(View(this), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                    row.addView(label("●".repeat(counts[d]) + "○".repeat(3 - counts[d]), 15f, orange))
-                    week.addView(row)
-                }
-                page.addView(week, fullLp(24))
-                page.addView(label("連続じゃなく、量で見える。", 15f, paleBlue), fullLp(16))
-                page.addView(primaryButton("次へ") { renderObPage(8) }, fullLp(32))
-            }
-            8 -> { // 試し操作（本物の記録になる試しタップ）
-                val today = LocalDate.now()
+            OB_TRIAL -> {
+                val today = today()
                 // v0.7.0: the trial is the easiest challenge of the focus
                 // pillar (no focus -> からだ） — a gentle first completion.
                 val trialPillar = obFocus ?: Item.KARADA
@@ -1161,24 +1296,24 @@ class MainActivity : Activity() {
                 page.addView(label("試しに、タップしてみて。", 26f, white, bold = true))
                 page.addView(label("これは本物の記録になる。タップで完了を試せる。", 15f, paleBlue), fullLp(8))
                 val praise = label("", 15f, white, bold = true).apply { alpha = 0f }
-                if (isDone(item.id, today)) trialDoneNow = true
+                var trialDone = isDone(item.id, today)
                 // Built inline (not miniRow) so the mark can flip in place.
                 val mark = TextView(this).apply {
-                    text = if (trialDoneNow) "✓" else ""
+                    text = if (trialDone) "✓" else ""
                     textSize = 15f
                     gravity = Gravity.CENTER
                     setTextColor(white)
-                    if (trialDoneNow) typeface = Typeface.DEFAULT_BOLD
+                    if (trialDone) typeface = Typeface.DEFAULT_BOLD
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.OVAL
-                        if (trialDoneNow) setColor(orange) else setStroke(dp(2), Color.argb(170, 0xD4, 0xAF, 0x37))
+                        if (trialDone) setColor(orange) else setStroke(dp(2), Color.argb(170, 0xD4, 0xAF, 0x37))
                     }
                     layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
                 }
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    background = card(trialDoneNow)
+                    background = card(trialDone)
                     setPadding(dp(16), dp(16), dp(16), dp(16))
                     contentDescription = item.label
                 }
@@ -1192,12 +1327,23 @@ class MainActivity : Activity() {
                 texts.addView(chipRow)
                 texts.addView(label(item.label, 17f, ink, bold = true))
                 row.addView(texts)
+                val next = primaryButton("次へ") { renderObPage(OB_TOTAL - 1) }.apply {
+                    visibility = if (trialDone) View.VISIBLE else View.GONE
+                }
                 pressable(row)
                 row.setOnClickListener { v ->
-                    if (trialDoneNow) return@setOnClickListener
-                    trialDoneNow = true
+                    if (!isCurrentDate(today)) return@setOnClickListener
+                    if (trialDone) {
+                        renderObPage(OB_TOTAL - 1)
+                        return@setOnClickListener
+                    }
+                    trialDone = true
                     setDone(item.id, today, true)
-                    prefs.edit().putBoolean("first_success", true).apply()
+                    prefs.edit()
+                        .putString("ob_trial_id", item.id)
+                        .putString("ob_trial_date", today.toString())
+                        .apply()
+                    next.visibility = View.VISIBLE
                     mark.text = "✓"
                     mark.setTextColor(white)
                     mark.typeface = Typeface.DEFAULT_BOLD
@@ -1210,39 +1356,19 @@ class MainActivity : Activity() {
                     haptic(v, true)
                     praise.text = praiseFrom(trialPraises)
                     praise.animate().alpha(1f).setDuration(200).start()
-                    scheduleAdvance(9, 1150)
                 }
                 page.addView(row, fullLp(24))
                 page.addView(praise, fullLp(16))
+                page.addView(next, fullLp(16))
                 page.addView(ghostButton("あとで試す") { finishOnboarding(quiet = true) }, fullLp(24))
-            }
-            9 -> { // 期待：枠が増える
-                page.addView(label("全部続けられたら、枠が増える。", 26f, white, bold = true))
-                page.addView(label("課せるチャレンジが、少しずつ増えていく。", 15f, paleBlue), fullLp(8))
-                val badge = TextView(this).apply {
-                    text = "+1"
-                    textSize = 26f
-                    setTextColor(white)
-                    typeface = Typeface.DEFAULT_BOLD
-                    gravity = Gravity.CENTER
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        setColor(orange)
-                        setStroke(dp(3), Color.argb(190, 0xF5, 0xD6, 0x7B))
-                    }
-                }
-                val lp = LinearLayout.LayoutParams(dp(120), dp(120))
-                lp.gravity = Gravity.CENTER_HORIZONTAL
-                lp.topMargin = dp(32)
-                page.addView(badge, lp)
-                page.addView(primaryButton("次へ") { renderObPage(10) }, fullLp(32))
             }
             else -> { // 接続
                 page.addView(label("最初のチャレンジ選びが、待っている。", 26f, white, bold = true))
                 page.addView(
                     label(
-                        if (prefs.getBoolean("first_success", false)) "さっきの1つは、もう今日の記録に入っている。"
-                        else "まずは3つ選ぶところから。",
+                        if (prefs.getString("ob_trial_date", null) == today().toString())
+                            "試したチャレンジは今日のセットと記録に入るよ。"
+                        else "まずは取り組みたいものを選ぼう。",
                         15f, paleBlue,
                     ),
                     fullLp(8),
@@ -1260,7 +1386,7 @@ class MainActivity : Activity() {
     // ---------- 今日 ----------
 
     private fun todayScreen(): ScrollView {
-        val today = LocalDate.now()
+        val today = today()
         // v0.7.0: the day is no longer served — it is the user's own set.
         val setIds = challengeSet()
         val items = setIds.mapNotNull { MigakeruLogic.itemById(it) }
@@ -1270,7 +1396,7 @@ class MainActivity : Activity() {
             // v0.6.0 (U4): the bubble reacts to the day's state; v0.7.0: a
             // slot unlock one all-done day away joins the reactions.
             val greeting = MigakeruLogic.buddyLine(
-                java.time.LocalTime.now().hour,
+                now().hour,
                 today,
                 doneToday,
                 items.size,
@@ -1299,11 +1425,7 @@ class MainActivity : Activity() {
 
             // v0.7.0: the score is the day's headline number — total so
             // far, plus what today has earned up to now.
-            val earnedToday = MigakeruLogic.dayEarned(
-                setIds, items.filter { isDone(it.id, today) }.map { it.id }.toSet(),
-            ) + (skyBonusFor(today)
-                ?.takeIf { isDone(it, today) }
-                ?.let { MigakeruLogic.pointsOf(it) } ?: 0)
+            val earnedToday = MigakeruLogic.dayEarned(setIds, completionsOn(today), skyBonusFor(today))
             val scoreCard = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1399,19 +1521,9 @@ class MainActivity : Activity() {
                 row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 pressable(row)
                 row.setOnClickListener {
+                    if (!isCurrentDate(today)) return@setOnClickListener
                     val wasDone = isDone(item.id, today)
                     setDone(item.id, today, !wasDone)
-                    // v0.11.0: undoing an auto-check sticks for the day —
-                    // the health merge must not silently re-add it.
-                    val dayKey = "${item.id}@${today.format(dateFmt)}"
-                    if (wasDone && isAutoDone(item.id, today)) {
-                        val off = hcOffSet(); off.add(dayKey)
-                        val auto = hcAutoSet(); auto.remove(dayKey)
-                        prefs.edit().putStringSet("hc_off", off).putStringSet("hc_auto", auto).apply()
-                    } else if (!wasDone) {
-                        val off = hcOffSet()
-                        if (off.remove(dayKey)) prefs.edit().putStringSet("hc_off", off).apply()
-                    }
                     if (wasDone) {
                         Toast.makeText(this, "「${item.label}」の完了を取り消したよ", Toast.LENGTH_SHORT).show()
                     } else {
@@ -1432,7 +1544,7 @@ class MainActivity : Activity() {
             // v0.13.0: the sky bonus row — same tap-to-complete feel as
             // the set, but it lives outside the set: no slot, no settle
             // miss, and its points ride along when it is done.
-            val bonusItem = skyBonusFor(today)?.let { MigakeruLogic.itemById(it) }
+            val bonusItem = skyBonusFor(today)?.takeUnless { it in setIds }?.let { MigakeruLogic.itemById(it) }
             if (bonusItem != null) {
                 val done = isDone(bonusItem.id, today)
                 val row = LinearLayout(this).apply {
@@ -1473,6 +1585,7 @@ class MainActivity : Activity() {
                 row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 pressable(row)
                 row.setOnClickListener {
+                    if (!isCurrentDate(today)) return@setOnClickListener
                     val wasDone = isDone(bonusItem.id, today)
                     setDone(bonusItem.id, today, !wasDone)
                     if (wasDone) {
@@ -1581,14 +1694,17 @@ class MainActivity : Activity() {
         val accChartLp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(if (tall) 150 else 110),
         ).apply { topMargin = dp(8) }
+        val cumulative = MigakeruLogic.cumulativeSeries(doneAll, today, 30)
+        val daily = MigakeruLogic.dailyCounts(doneAll, today, 14)
         accCard.addView(
-            AccumulationChartView(
-                this,
-                MigakeruLogic.cumulativeSeries(doneAll, today, 30),
-                MigakeruLogic.dailyCounts(doneAll, today, 14),
-            ),
+            AccumulationChartView(this, cumulative, daily).apply {
+                contentDescription = "直近30日の累積は ${cumulative.first()} 回から ${cumulative.last()} 回。" +
+                    "直近14日の合計は ${daily.sum()} 回、今日は ${daily.last()} 回"
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            },
             accChartLp,
         )
+        accCard.addView(label("線　直近30日の累積　　棒　直近14日の1日ごとの回数", 13f, subOnGlass), fullLp(8))
         val accStreak = MigakeruLogic.currentStreak(doneAll, today)
         val accCapLp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1616,8 +1732,8 @@ class MainActivity : Activity() {
      * The user's own set is never touched by this card.
      */
     private fun skyCard(today: LocalDate, setIds: List<String>): View? {
-        if (!skyPermissionGranted()) {
-            if (prefs.getBoolean("sky_invite_off", false)) return null
+        if (!skyEnabled() || !skyPermissionGranted()) {
+            if (!skyEnabled() && prefs.getBoolean("sky_invite_off", false)) return null
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = card()
@@ -1651,13 +1767,10 @@ class MainActivity : Activity() {
             val halfLpR = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 .apply { setMargins(dp(10), 0, 0, 0) }
             btnRow.addView(primaryButton("天気を使う") {
-                requestPermissions(
-                    arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION),
-                    REQ_SKY,
-                )
+                enableSky()
             }, halfLp)
             btnRow.addView(ghostButton("今はいい") {
-                prefs.edit().putBoolean("sky_invite_off", true).apply()
+                turnOffSky()
                 showScreen(0)
             }, halfLpR)
             val btnRowLp = LinearLayout.LayoutParams(
@@ -1668,7 +1781,19 @@ class MainActivity : Activity() {
         }
 
         val cached = SkyWeather.readCache(prefs)
-        if (cached == null || cached.first != today) return null
+        if (cached == null || cached.first != today) {
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = card()
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                addView(label("今日の空", 17f, ink, bold = true))
+                addView(label(skyError ?: "今日の予報を取得中", 13f, subOnGlass), fullLp(6))
+                if (skyError != null) addView(ghostButton("天気を再取得") {
+                    maybeFetchSky()
+                    showScreen(0)
+                }, fullLp(8))
+            }
+        }
         val sky = cached.second
         val kind = MigakeruLogic.skyKind(sky)
         val box = LinearLayout(this).apply {
@@ -1713,8 +1838,10 @@ class MainActivity : Activity() {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply { topMargin = dp(10) }
                 box.addView(primaryButton("＋ ${pickItem.label} を今日の分に足す") {
-                    addSkyBonus(pick, today)
-                    showScreen(0)
+                    if (isCurrentDate(today)) {
+                        addSkyBonus(pick, today)
+                        showScreen(0)
+                    }
                 }, btnLp)
             }
         }
@@ -1737,10 +1864,10 @@ class MainActivity : Activity() {
             page.addView(ghostButton("‹ 今日にもどる") { showScreen(0) })
             page.addView(headingWithIcon("チャレンジ", "ui_sparkle", 0xFFCA28), fullLp(16))
             page.addView(label("セット中 ${setIds.size} / 枠 $slots", 17f, white, bold = true), fullLp(8))
-            // v0.14.0 (minimal pass): the scoring rules paragraph is
-            // gone — onboarding and the today intro card already teach
-            // them, and every card shows its own points. Saying it a
-            // third time here is duplication, not guidance.
+            page.addView(label(
+                "セット中は毎日、未完了1件 −1 pt。休みたい項目は当日中に外せます。全て外した日は連続達成が途切れます。",
+                13f, subOnGlass,
+            ), fullLp(8))
             // v0.10.0: genre shelves — chips switch the catalog between
             // the pillar view (ぜんぶ) and one cross-cutting genre.
             page.addView(genreChipRow(), fullLp(14))
@@ -1866,8 +1993,6 @@ class MainActivity : Activity() {
     ): LinearLayout {
         val rgb = MigakeruLogic.colorOf(item.id)
         val colorInt = Color.rgb((rgb shr 16) and 0xFF, (rgb shr 8) and 0xFF, rgb and 0xFF)
-        val lum = (0.299 * ((rgb shr 16) and 0xFF) + 0.587 * ((rgb shr 8) and 0xFF) +
-            0.114 * (rgb and 0xFF)) / 255.0
         val cardView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = card(inSet)
@@ -1889,7 +2014,9 @@ class MainActivity : Activity() {
             text = "${MigakeruLogic.pointsOf(item.id)} pt"
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(if (lum > 0.62) Color.rgb(0x24, 0x1D, 0x08) else Color.WHITE)
+            val whiteContrast = androidx.core.graphics.ColorUtils.calculateContrast(Color.WHITE, colorInt)
+            val blackContrast = androidx.core.graphics.ColorUtils.calculateContrast(Color.BLACK, colorInt)
+            setTextColor(if (whiteContrast >= blackContrast) Color.WHITE else Color.BLACK)
             background = GradientDrawable().apply {
                 setColor(colorInt)
                 cornerRadius = dp(12).toFloat()
@@ -1924,7 +2051,7 @@ class MainActivity : Activity() {
     // ---------- 鏡 ----------
 
     private fun mirrorScreen(): ScrollView {
-        val today = LocalDate.now()
+        val today = today()
         val monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
             .plusWeeks(weekOffset.toLong())
         return scrollPage { page ->
@@ -1937,7 +2064,7 @@ class MainActivity : Activity() {
             val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             nav.addView(ghostButton("‹ 前の週") {
                 weekOffset--
-                journalOpen = false
+                journalOpenKey = null
                 showScreen(1)
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             if (weekOffset < 0) {
@@ -1945,7 +2072,7 @@ class MainActivity : Activity() {
                 nav.addView(spacer, LinearLayout.LayoutParams(dp(12), 1))
                 nav.addView(ghostButton("今週へ ›") {
                     weekOffset = 0
-                    journalOpen = false
+                    journalOpenKey = null
                     showScreen(1)
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             }
@@ -1964,6 +2091,8 @@ class MainActivity : Activity() {
             fun signedPt(v: Int) = (if (v >= 0) "+$v" else "−${-v}") + " pt"
             var weekPoints = 0
             var weekHasPoints = false
+            var hasPendingDays = false
+            val settled = settledUntil()
             var weekCount = 0
             for (off in 0..6) {
                 val d = monday.plusDays(off.toLong())
@@ -1981,15 +2110,19 @@ class MainActivity : Activity() {
                     row.addView(label("これから", 13f, subOnGlass))
                 } else {
                     val set = setForDate(d)
-                    if (set.isNotEmpty()) {
-                        val doneIds = set.filter { isDone(it, d) }.toSet()
+                    val bonus = skyBonusFor(d)
+                    val doneIds = completionsOn(d)
+                    if (set.isNotEmpty() || bonus != null) {
                         // v0.8.0: the day's set as mini icons — bright when
                         // done, faded when not — instead of ●○ characters.
                         val strip = LinearLayout(this).apply {
                             orientation = LinearLayout.HORIZONTAL
-                            contentDescription = "できた ${doneIds.size} / ${set.size}"
+                            contentDescription = "通常 ${set.count { it in doneIds }} / ${set.size}" +
+                                if (bonus != null && bonus !in set) {
+                                    if (bonus in doneIds) "、天気のおすすめ 完了" else "、天気のおすすめ 未完了"
+                                } else ""
                         }
-                        for (id in set) {
+                        for (id in if (bonus != null && bonus !in set) set + bonus else set) {
                             val iv = ChallengeIconView(this, id, MigakeruLogic.colorOf(id))
                             iv.alpha = if (id in doneIds) 1f else 0.25f
                             val ilp = LinearLayout.LayoutParams(dp(24), dp(24))
@@ -1998,16 +2131,18 @@ class MainActivity : Activity() {
                             strip.addView(iv)
                         }
                         row.addView(strip)
-                        val dayPt = if (d == today) {
-                            MigakeruLogic.dayEarned(set, doneIds)
+                        if (d.isBefore(today) && (settled == null || d.isAfter(settled))) {
+                            hasPendingDays = true
+                            row.addView(label("　精算待ち", 13f, subOnGlass))
                         } else {
-                            MigakeruLogic.dayDelta(set, doneIds)
+                            val dayPt = if (d == today) MigakeruLogic.dayEarned(set, doneIds, bonus)
+                                else MigakeruLogic.dayDelta(set, doneIds, bonus)
+                            weekPoints += dayPt
+                            weekHasPoints = true
+                            row.addView(label("　${signedPt(dayPt)}", 13f, subOnGlass))
                         }
-                        weekPoints += dayPt
-                        weekHasPoints = true
-                        row.addView(label("　${signedPt(dayPt)}", 13f, subOnGlass))
                     } else {
-                        val count = doneCountOn(d)
+                        val count = doneIds.size
                         weekCount += count
                         // Legacy days: a row of small orange dots, one per completion.
                         val dots = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -2048,6 +2183,9 @@ class MainActivity : Activity() {
                 totalRow.addView(label("$weekCount 個", 17f, ink, bold = true))
             }
             weekCard.addView(totalRow)
+            if (hasPendingDays) {
+                weekCard.addView(label("精算待ちの日は、週のポイントにまだ入っていません。", 13f, subOnGlass))
+            }
             if (!weekHasPoints && weekCount == 0 && weekOffset == 0 && doneSet().isEmpty()) {
                 weekCard.addView(label("ここに、できた日が並んでいく。", 13f, subOnGlass))
             }
@@ -2055,8 +2193,8 @@ class MainActivity : Activity() {
 
             val jKey = "journal_${monday.format(dateFmt)}"
             val savedJournal = prefs.getString(jKey, "") ?: ""
-            if (weekOffset != 0) {
-                // K3: past weeks' journals stay readable (view only).
+            val draft = journalDrafts[jKey]
+            if (weekOffset != 0 && draft == null) {
                 if (savedJournal.isNotEmpty()) {
                     val past = LinearLayout(this).apply {
                         orientation = LinearLayout.VERTICAL
@@ -2067,17 +2205,22 @@ class MainActivity : Activity() {
                     past.addView(label(savedJournal, 15f, ink, bold = true))
                     page.addView(past, fullLp(16))
                 }
-            } else if (!journalOpen) {
-                val text = if (savedJournal.isEmpty()) "今週の一言を書く" else "今週の一言：$savedJournal"
+            } else if (journalOpenKey != jKey) {
+                val text = when {
+                    draft != null -> "下書きの続きを書く"
+                    savedJournal.isEmpty() -> "今週の一言を書く"
+                    else -> "今週の一言：$savedJournal"
+                }
                 page.addView(ghostButton(text) {
-                    journalOpen = true
+                    journalOpenKey = jKey
                     showScreen(1)
                 }, fullLp(16))
             } else {
                 val edit = EditText(this).apply {
-                    hint = "今週の一言（1行でいい）"
+                    hint = "この週の一言（1行でいい）"
                     textSize = 15f
-                    setText(savedJournal)
+                    setText(draft ?: savedJournal)
+                    doAfterTextChanged { journalDrafts[jKey] = it?.toString().orEmpty() }
                     setTextColor(ink)
                     setHintTextColor(subOnGlass)
                     background = inputSurface(false)
@@ -2087,7 +2230,8 @@ class MainActivity : Activity() {
                 page.addView(edit, fullLp(16))
                 page.addView(primaryButton("一言を残す") {
                     prefs.edit().putString(jKey, edit.text.toString()).apply()
-                    journalOpen = false
+                    journalDrafts.remove(jKey)
+                    journalOpenKey = null
                     Toast.makeText(this, "残したよ", Toast.LENGTH_SHORT).show()
                     showScreen(1)
                 }, fullLp(12))
@@ -2161,6 +2305,7 @@ class MainActivity : Activity() {
                 background = card()
                 setPadding(dp(16), dp(12), dp(16), dp(12))
                 contentDescription = g.title
+                ViewCompat.setStateDescription(this, if (open) "展開中" else "折りたたみ")
             }
             val head = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -2217,7 +2362,7 @@ class MainActivity : Activity() {
         page.addView(headingWithIcon("わたし", "posture", 0xEC407A))
         // v0.13.1: this page exists to FEEL the accumulation — the
         // mountain leads at full height, the numbers follow under it.
-        page.addView(accumulationCard(LocalDate.now(), tall = true), fullLp(12))
+        page.addView(accumulationCard(today(), tall = true), fullLp(12))
         // v0.7.0: points headline the page; the counts sit under it.
         // v0.8.0: the three stats become icon rows in one card.
         val stats = LinearLayout(this).apply {
@@ -2240,7 +2385,7 @@ class MainActivity : Activity() {
         statRow("ui_coin", 0xFFC107, "ポイント：${scoreTotal()} pt", bold = true)
         // v0.13.1: the totals live in the mountain above; this row is
         // the streak instead of a second copy of the same number.
-        val meStreak = MigakeruLogic.currentStreak(doneSet(), LocalDate.now())
+        val meStreak = MigakeruLogic.currentStreak(doneSet(), today())
         statRow(
             "stairs", MigakeruLogic.colorOf("stairs"),
             if (meStreak >= 1) "いまの連続：$meStreak 日" else "いまの連続：まだ（今日から）",
@@ -2249,11 +2394,9 @@ class MainActivity : Activity() {
         statRow("decide", MigakeruLogic.colorOf("decide"), "チャレンジ枠：${slotCount()}（セット中 ${challengeSet().size}）", bold = false)
         page.addView(stats, fullLp(12))
 
-        page.addView(label("卒業した習慣", 17f, white, bold = true), fullLp(24))
         val grad = badges()
-        if (grad.isEmpty()) {
-            page.addView(label("まだなし。", 13f, paleBlue))
-        } else {
+        if (grad.isNotEmpty()) {
+            page.addView(label("卒業した習慣", 17f, white, bold = true), fullLp(24))
             grad.forEach { id ->
                 val item = MigakeruLogic.itemById(id) ?: return@forEach
                 val box = LinearLayout(this).apply {
@@ -2286,17 +2429,20 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(16), dp(16), dp(16))
         }
         when {
+            hcLinked() -> {
+                val status = when {
+                    !hcSource.isAvailable() -> "Health Connect に接続できません"
+                    healthSyncPending -> "同期待ち。取得できるまで対象日の精算を保留中"
+                    healthPermissionMissing -> "読み取りが許可されていません。タップで記録できます"
+                    else -> "連携中。Androidで許可された項目を読み取り、対応するチャレンジを自動チェックします"
+                }
+                hcCard.addView(label(status, 15f, ink))
+                hcCard.addView(ghostButton("再試行") { refreshDate() }, fullLp(12))
+                hcCard.addView(ghostButton("許可を見直す") { requestHealthPermissions() }, fullLp(12))
+                hcCard.addView(ghostButton("連携をやめる") { disconnectHealth() }, fullLp(12))
+            }
             !hcSource.isAvailable() -> {
                 hcCard.addView(label("この端末では Health Connect が使えないみたい。タップ記録だけで大丈夫。", 15f, ink))
-            }
-            hcLinked() -> {
-                hcCard.addView(label("連携中。歩数・階段・体重・運動・瞑想・睡眠を読んで、できたものは自動でチェックする。読み取りだけ、書き込みはしない。", 15f, ink))
-                hcCard.addView(ghostButton("許可を見直す") { requestHealthPermissions() }, fullLp(12))
-                hcCard.addView(ghostButton("連携をやめる") {
-                    prefs.edit().putBoolean("hc_linked", false).apply()
-                    Toast.makeText(this, "連携をやめたよ", Toast.LENGTH_SHORT).show()
-                    showScreen(3)
-                }, fullLp(12))
             }
             else -> {
                 hcCard.addView(label("歩数や運動のデータとつなぐと、できたチャレンジが自動でチェックされる。読み取りだけ、任意。", 15f, ink))
@@ -2304,19 +2450,45 @@ class MainActivity : Activity() {
             }
         }
         page.addView(hcCard, fullLp(12))
+        page.addView(label("今日の空", 17f, white, bold = true), fullLp(24))
+        if (skyEnabled()) {
+            if (!skyPermissionGranted()) {
+                page.addView(ghostButton("位置情報の許可を見直す") { enableSky() }, fullLp(8))
+            }
+            page.addView(ghostButton("天気を停止する") {
+                turnOffSky()
+                showScreen(3)
+            }, fullLp(8))
+        } else {
+            page.addView(ghostButton("天気を使う") { enableSky() }, fullLp(8))
+        }
+        page.addView(ghostButton("プライバシーポリシー") {
+            startActivity(Intent(this, PermissionsRationaleActivity::class.java))
+        }, fullLp(12))
 
         page.addView(ghostButton("記録をすべて消す") {
             AlertDialog.Builder(this)
                 .setTitle("記録をすべて消しますか？")
-                .setMessage("完了の記録・卒業・一言メモが全部消えます。戻せません。")
+                .setMessage("完了・ポイント・卒業の記録、一言メモ、設定を消し、初回案内から始めます。戻せません。")
                 .setNegativeButton("やめる", null)
                 .setPositiveButton("消す") { _, _ ->
+                    healthSync?.cancel()
+                    skyJob?.cancel()
+                    healthSyncPending = false
+                    healthPermissionMissing = false
+                    skyError = null
                     prefs.edit().clear().apply()
-                    journalOpen = false
+                    journalOpenKey = null
+                    journalDrafts.clear()
+                    scrollY.clear()
                     weekOffset = 0
                     openGuide = -1
+                    currentTab = 0
+                    mainShown = false
+                    obPage = 0
+                    obFocus = null
                     Toast.makeText(this, "全部消したよ", Toast.LENGTH_SHORT).show()
-                    showScreen(3)
+                    showOnboarding()
                 }
                 .show()
         }, fullLp(24))
