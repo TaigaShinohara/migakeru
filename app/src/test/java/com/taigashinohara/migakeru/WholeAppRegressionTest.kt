@@ -188,7 +188,9 @@ class WholeAppRegressionTest {
         setUp(linked = true)
         val pending = CompletableDeferred<HealthDayRead>()
         val activity = launch(HealthReadSession { _, _ -> pending.await() }).get()
-        activity.click("わたし")
+        // v0.15.0: the health link lives on the profile, behind the mirror.
+        activity.click("鏡")
+        activity.click("プロフィール")
         activity.click("連携をやめる")
         pending.complete(HealthDayRead(completed = setOf("walk")))
         idle()

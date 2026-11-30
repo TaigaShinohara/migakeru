@@ -135,14 +135,14 @@ class MainActivityScreenTest {
     @Test
     fun todayScreen_rendersNonBlank() {
         val activity = launch(obDone = true)
-        assertNonBlank(activity, "マイチャレンジ", "からだ", "ポイント")
+        // v0.15.0: the slim bar shows the total as a bare number.
+        assertNonBlank(activity, "マイチャレンジ", "からだ", "pt")
     }
 
     /** v0.12.0: the accumulation greets with the running total.
-     *  v0.14.0: on 今日 it is a one-line pride strip (the mountain
-     *  itself lives on わたし). Dates are seeded relative to the real
-     *  today: java.time reads the wall clock under Robolectric, not
-     *  the pinned scheduler. */
+     *  v0.15.0: it lives on the 鏡 now — 今日 no longer carries it.
+     *  Dates are seeded relative to the real today: java.time reads
+     *  the wall clock under Robolectric, not the pinned scheduler. */
     @Test
     fun todayScreen_showsPrideStrip() {
         val today = fixedTime.toLocalDate()
@@ -160,6 +160,7 @@ class MainActivityScreenTest {
             )
             .apply()
         val activity = launch(obDone = true)
+        clickTab(activity, "鏡")
         assertNonBlank(activity, "累計 3 回", "できた")
     }
 
@@ -202,17 +203,25 @@ class MainActivityScreenTest {
         shot(activity, "catalog_genre")
     }
 
+    /** v0.15.0: the mirror is the accumulation's home now. */
     @Test
     fun mirrorScreen_rendersNonBlank() {
         val activity = launch(obDone = true)
         clickTab(activity, "鏡")
-        assertNonBlank(activity, "鏡タイム")
+        assertNonBlank(activity, "わたしの積み重ね", "プロフィール", "ポイント")
+        shot(activity, "mirror")
+    }
+
+    /** v0.15.0: the guide is reached from the catalog, not a tab. */
+    private fun openGuide(activity: MainActivity) {
+        clickTab(activity, "チャレンジを選ぶ・変える")
+        clickTab(activity, "やり方図鑑を開く")
     }
 
     @Test
     fun guideScreen_rendersNonBlank() {
         val activity = launch(obDone = true)
-        clickTab(activity, "図鑑")
+        openGuide(activity)
         // v0.11.2: pillar sections organise the shelf.
         assertNonBlank(activity, "整え図鑑", "からだ", "みため", "こころ", "爪と手")
         shot(activity, "guide")
@@ -226,7 +235,7 @@ class MainActivityScreenTest {
             .getSharedPreferences("migakeru", Context.MODE_PRIVATE)
         // One set challenge in three slots: room to add from the guide.
         prefs.edit().putStringSet("ch_set", setOf("walk")).apply()
-        clickTab(activity, "図鑑")
+        openGuide(activity)
         val root = activity.window.decorView
         val box = allViews(root).firstOrNull { it.contentDescription?.toString() == "爪と手" }
         assertTrue("guide box not found", box != null)
@@ -242,28 +251,29 @@ class MainActivityScreenTest {
         assertNonBlank(activity, "セット中")
     }
 
+    /** v0.15.0: personal things live behind the mirror's profile button. */
     @Test
-    fun meScreen_rendersNonBlank() {
+    fun profileScreen_rendersNonBlank() {
         val activity = launch(obDone = true)
-        clickTab(activity, "わたし")
-        assertNonBlank(activity, "わたしの積み重ね", "プライバシーポリシー", "ポイント")
-        shot(activity, "me")
+        clickTab(activity, "鏡")
+        clickTab(activity, "プロフィール")
+        assertNonBlank(activity, "プロフィール", "ヘルスケア連携", "プライバシーポリシー")
+        shot(activity, "profile")
     }
 
     /** v0.13.1: opening the app must land on the doing — the checklist
-     *  comes first in the page's reading order. v0.14.0: the sky card
-     *  follows it, then the one-line pride strip (the mountain itself
-     *  moved to わたし). */
+     *  comes first in the page's reading order, the sky follows it.
+     *  v0.15.0: no statistics strip closes the page anymore — the
+     *  accumulation has exactly one home, the 鏡. */
     @Test
     fun todayScreen_checklistFirstSkyThenStrip() {
         val activity = launch(obDone = true)
         val found = texts(activity.window.decorView)
         val listAt = found.indexOfFirst { it.contains("マイチャレンジ") }
         val skyAt = found.indexOfFirst { it.contains("今日の空") }
-        val stripAt = found.indexOfFirst { it.contains("積み重ねは、ここから") || it.contains("累計") }
         assertTrue("checklist heading missing: $found", listAt >= 0)
         assertTrue("sky card missing: $found", skyAt > listAt)
-        assertTrue("pride strip must close the page: $found", stripAt > skyAt)
+        assertTrue("no stats on today: $found", found.none { it.contains("わたしの積み重ね") })
         shot(activity, "today")
     }
 
