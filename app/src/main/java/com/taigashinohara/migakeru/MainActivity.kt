@@ -375,7 +375,10 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM,
         )
         barLp.setMargins(dp(12), 0, dp(12), dp(12))
-        val names = listOf("今日", "鏡", "図鑑", "わたし")
+        // v0.15.0 (user's structure): two tabs only — 今日 (the todo)
+        // and 鏡 (the accumulation). The catalog and guide hang under
+        // 今日； the profile hangs under 鏡.
+        val names = listOf("今日", "鏡")
         tabButtons = names.mapIndexed { i, name ->
             Button(this).apply {
                 text = name
@@ -625,7 +628,7 @@ class MainActivity : Activity() {
             Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
         }
         refreshDate()
-        showScreen(3)
+        showScreen(currentTab)
     }
 
     /** Most recent completion day before [today]; null if none yet. */
@@ -908,7 +911,9 @@ class MainActivity : Activity() {
      */
     private fun card(done: Boolean = false): GradientDrawable = GradientDrawable(
         GradientDrawable.Orientation.TOP_BOTTOM,
-        if (done) intArrayOf(Color.argb(56, 0xFF, 0xED, 0xD9), Color.argb(42, 0xFF, 0xE2, 0xC4))
+        // v0.15.0: the done tint is stronger — a finished row should
+        // be unmistakable next to an open one.
+        if (done) intArrayOf(Color.argb(88, 0xFF, 0xED, 0xD9), Color.argb(66, 0xFF, 0xE2, 0xC4))
         else intArrayOf(Color.argb(48, 255, 255, 255), Color.argb(33, 255, 255, 255)),
     ).apply {
         cornerRadius = dp(24).toFloat()
@@ -1033,8 +1038,14 @@ class MainActivity : Activity() {
     private fun showScreen(index: Int) {
         currentTab = index
         tabButtons.forEachIndexed { i, b ->
-            // The catalog (4) belongs to the 今日 tab visually.
-            val selected = i == index || (index == 4 && i == 0)
+            // Sub-screens belong to a tab visually: catalog (4) and
+            // guide (5) under 今日， profile (6) under 鏡.
+            val ownerTab = when (index) {
+                4, 5 -> 0
+                6 -> 1
+                else -> index
+            }
+            val selected = i == ownerTab
             b.isSelected = selected
             b.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             // Selected = gold gradient pill + near-black bold text (design A).
@@ -1052,9 +1063,10 @@ class MainActivity : Activity() {
             when (index) {
                 0 -> todayScreen()
                 1 -> mirrorScreen()
-                2 -> guideScreen()
                 4 -> catalogScreen()
-                else -> meScreen()
+                5 -> guideScreen()
+                6 -> profileScreen()
+                else -> todayScreen()
             },
             FrameLayout.LayoutParams(-1, -1),
         )
@@ -1438,45 +1450,43 @@ class MainActivity : Activity() {
                 unlockStreak() == MigakeruLogic.UNLOCK_STREAK_DAYS - 1 &&
                     slotCount() < MigakeruLogic.MAX_SLOTS && items.isNotEmpty(),
             )
-            val buddyRow = LinearLayout(this).apply {
+            // v0.15.0: the header is one slim bar — the buddy's line
+            // and the points share it, so the todo starts almost
+            // immediately. The total already includes today: what he
+            // earned this morning is inside the number, not beside it.
+            val earnedToday = MigakeruLogic.dayEarned(setIds, completionsOn(today), skyBonusFor(today))
+            val topBar = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                background = card()
+                setPadding(dp(10), dp(8), dp(14), dp(8))
                 contentDescription = "応援キャラの挨拶：$greeting"
             }
-            val bubble = label(greeting, 15f, ink, bold = true).apply {
-                background = card()
-                setPadding(dp(14), dp(10), dp(14), dp(10))
-            }
-            buddyRow.addView(bubble, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            buddyRow.addView(BubbleTailView(this), LinearLayout.LayoutParams(dp(12), dp(24)))
-            buddyRow.addView(FlameFaceView(this), LinearLayout.LayoutParams(dp(76), dp(76)))
-            page.addView(buddyRow, fullLp(0))
+            topBar.addView(FlameFaceView(this), LinearLayout.LayoutParams(dp(40), dp(40)))
+            val buddyText = label(greeting, 15f, ink, bold = true)
+            buddyText.setPadding(dp(10), 0, dp(8), 0)
+            topBar.addView(buddyText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val scoreTexts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            val totalText = label("${scoreTotal() + earnedToday} pt", 20f, ink, bold = true)
+            totalText.gravity = Gravity.END
+            scoreTexts.addView(totalText)
+            val todayPtsText = label("今日 +$earnedToday", 13f, goldText, bold = true)
+            todayPtsText.gravity = Gravity.END
+            scoreTexts.addView(todayPtsText)
+            topBar.addView(scoreTexts)
+            page.addView(topBar, fullLp(0))
 
+            val headingRow = headingWithIcon("マイチャレンジ", "ui_target", 0xFF7043)
             val dow = "月火水木金土日"[today.dayOfWeek.value - 1]
-            page.addView(label("${today.monthValue}月${today.dayOfMonth}日（$dow）・昨日より少し好きになる", 13f, paleBlue), fullLp(8))
-
-            page.addView(headingWithIcon("マイチャレンジ", "ui_target", 0xFF7043))
-
-            // v0.7.0: the score is the day's headline number — total so
-            // far, plus what today has earned up to now.
-            val earnedToday = MigakeruLogic.dayEarned(setIds, completionsOn(today), skyBonusFor(today))
-            val scoreCard = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = card()
-                setPadding(dp(16), dp(12), dp(16), dp(12))
+            val dateText = label("${today.monthValue}月${today.dayOfMonth}日（$dow）", 13f, paleBlue)
+            dateText.setPadding(dp(10), 0, 0, 0)
+            headingRow.addView(dateText)
+            headingRow.addView(View(this), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (items.isNotEmpty()) {
+                val dots = (1..items.size).joinToString("") { if (it <= doneToday) "●" else "○" }
+                headingRow.addView(label("$dots $doneToday/${items.size}", 13f, goldText, bold = true))
             }
-            scoreCard.addView(
-                ChallengeIconView(this, "ui_coin", 0xFFC107),
-                LinearLayout.LayoutParams(dp(38), dp(38)),
-            )
-            val scoreLabel = label("ポイント", 15f, ink, bold = true)
-            scoreLabel.setPadding(dp(10), 0, 0, 0)
-            scoreCard.addView(scoreLabel)
-            scoreCard.addView(View(this), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            scoreCard.addView(label("${scoreTotal()} pt", 26f, ink, bold = true))
-            scoreCard.addView(label("　今日 +$earnedToday pt", 15f, subOnGlass))
-            page.addView(scoreCard, fullLp(12))
+            page.addView(headingRow, fullLp(14))
 
             // K4: minimal first-run intro (one card, dismissed once, no wizard).
             if (!prefs.getBoolean("intro_done", false)) {
@@ -1518,7 +1528,8 @@ class MainActivity : Activity() {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                     background = card(done)
-                    setPadding(dp(16), dp(16), dp(16), dp(16))
+                    // v0.15.0: slimmer rows — the list is the screen.
+                    setPadding(dp(16), dp(12), dp(16), dp(12))
                     contentDescription = if (done) "完了：${item.label}" else "未完了：${item.label}"
                 }
                 val mark = TextView(this).apply {
@@ -1549,6 +1560,10 @@ class MainActivity : Activity() {
                 chipRow.addView(label("　${MigakeruLogic.pointsOf(item.id)} pt", 13f, goldText, bold = true))
                 if (done && isAutoDone(item.id, today)) {
                     chipRow.addView(label("　⌚ 自動チェック", 13f, subOnGlass))
+                }
+                // v0.15.0: done must read at a glance, not only by the mark.
+                if (done) {
+                    chipRow.addView(label("　完了", 13f, goldText, bold = true))
                 }
                 texts.addView(chipRow)
                 texts.addView(label(item.label, 17f, if (done) subOnGlass else ink, bold = true))
@@ -1655,49 +1670,17 @@ class MainActivity : Activity() {
 
             // v0.13.1: the sky lives below the list — (1) what there
             // is to DO today, (2) the reason the outside world brought.
+            // v0.15.0: the accumulation strip that used to close this
+            // screen is gone — statistics have one home now, the 鏡.
             skyCard(today, setIds)?.let { page.addView(it, fullLp(16)) }
 
-            // v0.14.0 (minimal pass): the mountain itself lives on
-            // わたし — one home for the same information. Today keeps
-            // a one-line pride strip (a glance; tap opens わたし).
-            // The old footer line is gone too: the buddy bubble at
-            // the top already speaks for this screen, and two voices
-            // saying similar things is duplication, not warmth.
-            val stripDone = doneSet()
-            val stripTotal = stripDone.size
-            val stripEarned = MigakeruLogic.earnedPoints(stripDone)
-            val strip = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = card()
-                setPadding(dp(16), dp(12), dp(16), dp(12))
-                contentDescription = "わたしの積み重ねを開く"
-            }
-            strip.addView(
-                ChallengeIconView(this, "chart", 0xFFC107),
-                LinearLayout.LayoutParams(dp(26), dp(26)),
-            )
-            val stripText = if (stripTotal > 0) {
-                "累計 $stripTotal 回 ・ $stripEarned pt 分の「できた」"
-            } else {
-                "積み重ねは、ここから。"
-            }
-            val stripLabel = label(stripText, 15f, ink, bold = true)
-            stripLabel.setPadding(dp(10), 0, 0, 0)
-            strip.addView(stripLabel)
-            strip.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-            strip.addView(label("わたし ›", 13f, subOnGlass))
-            pressable(strip)
-            strip.setOnClickListener { showScreen(3) }
-            page.addView(strip, fullLp(16))
         }
     }
 
     /**
      * v0.12.0: the accumulation card — the gold mountain of everything
-     * done so far. Pride first, recording second. Since v0.14.0 it
-     * lives only on わたし, as that screen's hero (tall); 今日 keeps
-     * a one-line strip that opens it.
+     * done so far. Pride first, recording second. Since v0.15.0 it
+     * lives on the 鏡, as that screen's hero (tall).
      */
     private fun accumulationCard(today: LocalDate, tall: Boolean = false): View {
         val doneAll = doneSet()
@@ -1830,10 +1813,12 @@ class MainActivity : Activity() {
         }
         val sky = cached.second
         val kind = MigakeruLogic.skyKind(sky)
+        // v0.15.0: the sky is a slim strip on 今日 — one glance, then
+        // back to the todo. Its detail (the pick button) stays inside.
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = card()
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
         }
         val head = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1841,9 +1826,9 @@ class MainActivity : Activity() {
         }
         head.addView(
             ChallengeIconView(this, "sky", 0xFFC107),
-            LinearLayout.LayoutParams(dp(30), dp(30)),
+            LinearLayout.LayoutParams(dp(26), dp(26)),
         )
-        val title = label("今日の空", 17f, ink, bold = true)
+        val title = label("今日の空", 15f, ink, bold = true)
         title.setPadding(dp(10), 0, 0, 0)
         head.addView(title)
         head.addView(View(this), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -1897,6 +1882,9 @@ class MainActivity : Activity() {
         return scrollPage { page ->
             page.addView(ghostButton("‹ 今日にもどる") { showScreen(0) })
             page.addView(headingWithIcon("チャレンジ", "ui_sparkle", 0xFFCA28), fullLp(16))
+            // v0.15.0: the guide lost its tab; its doorway lives here,
+            // where "how do I do this?" actually comes up — while choosing.
+            page.addView(ghostButton("やり方図鑑を開く") { showScreen(5) }, fullLp(10))
             page.addView(label("セット中 ${setIds.size} / 枠 $slots", 17f, white, bold = true), fullLp(8))
             page.addView(label(
                 "セット中は毎日、未完了1件 −1 pt。休みたい項目は当日中に外せます。全て外した日は連続達成が途切れます。",
@@ -2089,10 +2077,55 @@ class MainActivity : Activity() {
         val monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
             .plusWeeks(weekOffset.toLong())
         return scrollPage { page ->
-            page.addView(headingWithIcon("鏡タイム", "ui_mirror", 0x4FC3F7))
-            // v0.14.0 (minimal pass): the slogan line under the heading
-            // is gone — the week card itself shows the 量, and the line
-            // only repeated the concept on every visit.
+            // v0.15.0: the 鏡 is now the one home for everything that
+            // shows accumulation (the old わたし screen's role), and
+            // the personal things live behind the profile button.
+            val mirrorHead = headingWithIcon("鏡", "ui_mirror", 0x4FC3F7)
+            mirrorHead.addView(View(this), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val profileBtn = Button(this).apply {
+                text = "プロフィール"
+                textSize = 13f
+                setTextColor(goldText)
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(20).toFloat()
+                    setStroke(dp(1), Color.argb(150, 0xD4, 0xAF, 0x37))
+                    setColor(Color.argb(30, 0xD4, 0xAF, 0x37))
+                }
+                setOnClickListener { showScreen(6) }
+            }
+            mirrorHead.addView(profileBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)))
+            page.addView(mirrorHead)
+
+            page.addView(accumulationCard(today, tall = true), fullLp(12))
+            // The old わたし stats card, with the points shown the
+            // same way as on 今日 (today already inside the total).
+            val stats = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = card()
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+            }
+            fun statRow(iconId: String, rgb: Int, text: String, bold: Boolean) {
+                val r = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(5), 0, dp(5))
+                }
+                r.addView(ChallengeIconView(this, iconId, rgb), LinearLayout.LayoutParams(dp(30), dp(30)))
+                val t = label(text, 15f, ink, bold = bold)
+                t.setPadding(dp(10), 0, 0, 0)
+                r.addView(t)
+                stats.addView(r)
+            }
+            val mirrorEarned = MigakeruLogic.dayEarned(challengeSet(), completionsOn(today), skyBonusFor(today))
+            statRow("ui_coin", 0xFFC107, "ポイント：${scoreTotal() + mirrorEarned} pt（今日 +$mirrorEarned）", bold = true)
+            val meStreak = MigakeruLogic.currentStreak(doneSet(), today)
+            statRow(
+                "stairs", MigakeruLogic.colorOf("stairs"),
+                if (meStreak >= 1) "いまの連続：$meStreak 日" else "いまの連続：まだ（今日から）",
+                bold = false,
+            )
+            statRow("decide", MigakeruLogic.colorOf("decide"), "チャレンジ枠：${slotCount()}（セット中 ${challengeSet().size}）", bold = false)
+            page.addView(stats, fullLp(12))
 
             // K3: week navigation (past weeks stay reachable, future locked).
             val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -2270,6 +2303,34 @@ class MainActivity : Activity() {
                     showScreen(1)
                 }, fullLp(12))
             }
+
+            // v0.15.0: graduated habits moved here from the old
+            // わたし screen — they are accumulation too.
+            val grad = badges()
+            if (grad.isNotEmpty()) {
+                page.addView(label("卒業した習慣", 17f, white, bold = true), fullLp(24))
+                grad.forEach { id ->
+                    val item = MigakeruLogic.itemById(id) ?: return@forEach
+                    val box = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = card()
+                        setPadding(dp(16), dp(12), dp(12), dp(12))
+                    }
+                    box.addView(
+                        ChallengeIconView(this, item.id, MigakeruLogic.colorOf(item.id)),
+                        LinearLayout.LayoutParams(dp(30), dp(30)),
+                    )
+                    val gradLabel = label("卒業　${item.label}", 15f, ink, bold = true)
+                    gradLabel.setPadding(dp(10), 0, 0, 0)
+                    box.addView(gradLabel)
+                    page.addView(box, fullLp(12))
+                }
+                page.addView(
+                    label("前の方式で身につけた習慣の記録。これからもここに残る。", 13f, paleBlue),
+                    fullLp(8),
+                )
+            }
         }
     }
 
@@ -2324,7 +2385,10 @@ class MainActivity : Activity() {
     )
 
     private fun guideScreen(): ScrollView = scrollPage { page ->
-        page.addView(headingWithIcon("整え図鑑", "journal", 0x66BB6A))
+        // v0.15.0: no longer a tab — reached from the catalog, so it
+        // carries its own way back.
+        page.addView(ghostButton("‹ チャレンジにもどる") { showScreen(4) })
+        page.addView(headingWithIcon("整え図鑑", "journal", 0x66BB6A), fullLp(16))
         // v0.14.0 (minimal pass): the two-sentence explainer under the
         // heading is gone — the shelf explains itself, and the text
         // repeated on every visit what the first visit taught.
@@ -2375,7 +2439,7 @@ class MainActivity : Activity() {
                         else -> box.addView(lightButton("このチャレンジをセットする") {
                             saveChallengeSet(set + item.id)
                             Toast.makeText(this, "「${item.label}」をセットしたよ", Toast.LENGTH_SHORT).show()
-                            showScreen(2)
+                            showScreen(5)
                         }, actionLp)
                     }
                 }
@@ -2383,7 +2447,7 @@ class MainActivity : Activity() {
             pressable(box)
             box.setOnClickListener {
                 openGuide = if (open) -1 else i
-                showScreen(2)
+                showScreen(5)
             }
             page.addView(box, fullLp(12))
             }
@@ -2392,68 +2456,28 @@ class MainActivity : Activity() {
 
     // ---------- わたし ----------
 
-    private fun meScreen(): ScrollView = scrollPage { page ->
-        page.addView(headingWithIcon("わたし", "posture", 0xEC407A))
-        // v0.13.1: this page exists to FEEL the accumulation — the
-        // mountain leads at full height, the numbers follow under it.
-        page.addView(accumulationCard(today(), tall = true), fullLp(12))
-        // v0.7.0: points headline the page; the counts sit under it.
-        // v0.8.0: the three stats become icon rows in one card.
-        val stats = LinearLayout(this).apply {
+    /**
+     * v0.15.0: the profile — what used to be the personal half of the
+     * old わたし screen (goal, health link, sky switch, privacy,
+     * wipe). Reached from the 鏡's profile button; statistics stayed
+     * on the 鏡 itself.
+     */
+    private fun profileScreen(): ScrollView = scrollPage { page ->
+        page.addView(ghostButton("‹ 鏡にもどる") { showScreen(1) })
+        page.addView(headingWithIcon("プロフィール", "posture", 0xEC407A), fullLp(16))
+
+        page.addView(label("目標", 17f, white, bold = true), fullLp(8))
+        val goalCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = card()
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
         }
-        fun statRow(iconId: String, rgb: Int, text: String, bold: Boolean) {
-            val r = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(5), 0, dp(5))
-            }
-            r.addView(ChallengeIconView(this, iconId, rgb), LinearLayout.LayoutParams(dp(30), dp(30)))
-            val t = label(text, 15f, ink, bold = bold)
-            t.setPadding(dp(10), 0, 0, 0)
-            r.addView(t)
-            stats.addView(r)
+        goalCard.addView(label("自分のこと、昨日より少し好きになる", 15f, ink, bold = true))
+        val focus = prefs.getString("ob_focus", null)?.takeIf { it.isNotEmpty() }
+        if (focus != null) {
+            goalCard.addView(label("重心は「$focus」。", 13f, subOnGlass), fullLp(6))
         }
-        statRow("ui_coin", 0xFFC107, "ポイント：${scoreTotal()} pt", bold = true)
-        // v0.13.1: the totals live in the mountain above; this row is
-        // the streak instead of a second copy of the same number.
-        val meStreak = MigakeruLogic.currentStreak(doneSet(), today())
-        statRow(
-            "stairs", MigakeruLogic.colorOf("stairs"),
-            if (meStreak >= 1) "いまの連続：$meStreak 日" else "いまの連続：まだ（今日から）",
-            bold = false,
-        )
-        statRow("decide", MigakeruLogic.colorOf("decide"), "チャレンジ枠：${slotCount()}（セット中 ${challengeSet().size}）", bold = false)
-        page.addView(stats, fullLp(12))
-
-        val grad = badges()
-        if (grad.isNotEmpty()) {
-            page.addView(label("卒業した習慣", 17f, white, bold = true), fullLp(24))
-            grad.forEach { id ->
-                val item = MigakeruLogic.itemById(id) ?: return@forEach
-                val box = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = card()
-                    setPadding(dp(16), dp(12), dp(12), dp(12))
-                }
-                // v0.8.0: the graduated habit shows its own icon, not a dot.
-                box.addView(
-                    ChallengeIconView(this, item.id, MigakeruLogic.colorOf(item.id)),
-                    LinearLayout.LayoutParams(dp(30), dp(30)),
-                )
-                val gradLabel = label("卒業　${item.label}", 15f, ink, bold = true)
-                gradLabel.setPadding(dp(10), 0, 0, 0)
-                box.addView(gradLabel)
-                page.addView(box, fullLp(12))
-            }
-            page.addView(
-                label("前の方式で身につけた習慣の記録。これからもここに残る。", 13f, paleBlue),
-                fullLp(8),
-            )
-        }
+        page.addView(goalCard, fullLp(8))
 
         // v0.11.0: Health Connect linkage (read-only auto-check).
         page.addView(label("ヘルスケア連携", 17f, white, bold = true), fullLp(24))
@@ -2491,7 +2515,7 @@ class MainActivity : Activity() {
             }
             page.addView(ghostButton("天気を停止する") {
                 turnOffSky()
-                showScreen(3)
+                showScreen(6)
             }, fullLp(8))
         } else {
             page.addView(ghostButton("天気を使う") { enableSky() }, fullLp(8))
