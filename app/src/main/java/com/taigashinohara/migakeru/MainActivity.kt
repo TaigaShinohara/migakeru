@@ -241,6 +241,7 @@ class MainActivity : Activity() {
             healthSync?.cancel()
             skyJob?.cancel()
         }
+        applyOpenGoal(today)
         val settled = refreshProgress(today)
         if (changed || settled) showScreen(currentTab)
         maybeFetchSky()
@@ -340,6 +341,7 @@ class MainActivity : Activity() {
         displayedZone = ZoneId.systemDefault()
         initChallengeSystem(displayedDate)
         repairDuplicateBonusPoints()
+        applyOpenGoal(displayedDate)
         mainShown = true
         // Initial rendering happens after local settlement.
         if (!hcLinked()) settlePastDays(displayedDate.minusDays(1))
@@ -443,7 +445,32 @@ class MainActivity : Activity() {
             auto.remove(key)
             editor.putStringSet("hc_off", off).putStringSet("hc_auto", auto)
         }
+        if (itemId == MigakeruLogic.OPEN_GOAL_ID) {
+            // Same rule as the health auto-checks: a manual uncheck wins
+            // for the rest of the day; the opener does not re-check it.
+            val off = openGoalOffDates()
+            val day = date.format(dateFmt)
+            if (done) off.remove(day) else off.add(day)
+            editor.putStringSet("open_goal_off", off)
+        }
         editor.apply()
+    }
+
+    /** Dates on which the user manually unchecked the starter challenge. */
+    private fun openGoalOffDates(): MutableSet<String> =
+        prefs.getStringSet("open_goal_off", emptySet())?.toMutableSet() ?: mutableSetOf()
+
+    /**
+     * v0.14.2: the starter challenge completes the moment the app is
+     * opened (user's request) — one checklist item is already filled,
+     * so starting the day feels like progress, not homework.
+     */
+    private fun applyOpenGoal(today: LocalDate) {
+        val id = MigakeruLogic.OPEN_GOAL_ID
+        if (id !in challengeSet()) return
+        if (isDone(id, today)) return
+        if (today.format(dateFmt) in openGoalOffDates()) return
+        setDone(id, today, true)
     }
 
     private fun doneDatesFor(itemId: String): List<LocalDate> =
@@ -1199,9 +1226,16 @@ class MainActivity : Activity() {
             .apply()
         val today = today()
         val trial = prefs.getString("ob_trial_id", null)
-        if (trial != null && prefs.getString("ob_trial_date", null) == today.toString() && isDone(trial, today)) {
-            saveChallengeSet(listOf(trial))
+        // v0.14.2: the initial set always starts with the starter
+        // challenge (opens = done); a completed onboarding trial joins
+        // it as the second item.
+        val initial = mutableListOf(MigakeruLogic.OPEN_GOAL_ID)
+        if (trial != null && trial != MigakeruLogic.OPEN_GOAL_ID &&
+            prefs.getString("ob_trial_date", null) == today.toString() && isDone(trial, today)
+        ) {
+            initial += trial
         }
+        saveChallengeSet(initial)
         prefs.edit().remove("ob_trial_id").remove("ob_trial_date").apply()
         if (quiet) Toast.makeText(this, "チャレンジは後からでも選べるよ", Toast.LENGTH_SHORT).show()
         pendingCatalog = true

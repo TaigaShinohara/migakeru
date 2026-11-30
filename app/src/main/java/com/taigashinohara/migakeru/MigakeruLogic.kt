@@ -98,14 +98,26 @@ object MigakeruLogic {
     // costs a flat −1 regardless of its points (user's rule, 2026-11-25).
     // Keeping every set challenge going unlocks more slots.
 
-    /** The full selectable catalog: base pool + former reserves + v0.9.0 extras. */
-    val CATALOG: List<Item> = POOL + RESERVE + EXTRA
+    /**
+     * v0.14.2: the starter challenge (user's request, 2026-11-30). It is
+     * in every new user's initial set and completes the moment the app
+     * is opened, so the checklist shows one done item right away.
+     */
+    const val OPEN_GOAL_ID = "open_goal"
+
+    val STARTER: List<Item> = listOf(
+        Item(OPEN_GOAL_ID, Item.KOKORO, "アプリを開いて目標を確認する"),
+    )
+
+    /** The full selectable catalog: starter + base pool + former reserves + v0.9.0 extras. */
+    val CATALOG: List<Item> = STARTER + POOL + RESERVE + EXTRA
 
     /**
      * Points per challenge, by how hard it is to sustain daily
      * (user's rule: harder to keep up = more points). 1..5.
      */
     val POINTS: Map<String, Int> = mapOf(
+        "open_goal" to 1,
         "kintore" to 5, "walk" to 4, "protein" to 2, "bath" to 2, "sleep_prep" to 3,
         "stretch" to 2, "stairs" to 2, "neckroll" to 1,
         "nails" to 2, "skin" to 1, "hair" to 1, "posture" to 3, "clothes" to 2,
@@ -130,6 +142,7 @@ object MigakeruLogic {
      * catalog is meant to be colourful.
      */
     val COLORS: Map<String, Int> = mapOf(
+        "open_goal" to 0xD4AF37,
         "kintore" to 0xEF5350, "walk" to 0x66BB6A, "protein" to 0xFFCA28, "bath" to 0x42A5F5,
         "sleep_prep" to 0x7E57C2, "stretch" to 0x26A69A, "stairs" to 0xFF7043, "neckroll" to 0x5C6BC0,
         "nails" to 0xEC407A, "skin" to 0x4FC3F7, "hair" to 0xAB47BC, "posture" to 0x9CCC65,
@@ -149,6 +162,7 @@ object MigakeruLogic {
 
     /** One cheer / benefit line per challenge, shown on its catalog card. */
     val TAGLINES: Map<String, String> = mapOf(
+        "open_goal" to "開いた瞬間に、1つ完了",
         "kintore" to "体が変わると、鏡が楽しくなる",
         "walk" to "歩いた日は、夜ぐっすり",
         "protein" to "筋肉の材料を、毎日少し",
@@ -215,7 +229,7 @@ object MigakeruLogic {
         Genre(
             "quick", "すぐできる系", "1ポイントの軽いものだけ。1分で終わる日にも",
             listOf(
-                "neckroll", "skin", "hair", "scent", "music", "breath", "sky",
+                "open_goal", "neckroll", "skin", "hair", "scent", "music", "breath", "sky",
                 "water", "weigh", "eyes", "teeth", "lips", "accessory", "laugh", "tea",
             ),
         ),
@@ -248,7 +262,7 @@ object MigakeruLogic {
         Genre(
             "mental", "メンタル系", "気持ちを整えるもの。「ありがとうを伝える」もここ",
             listOf(
-                "meditation", "journal", "phone_off", "decide", "music", "breath", "sky",
+                "open_goal", "meditation", "journal", "phone_off", "decide", "music", "breath", "sky",
                 "thanks", "reading", "tidy", "message", "laugh", "sing", "tea",
                 "self_praise", "declare", "bath", "smile",
             ),

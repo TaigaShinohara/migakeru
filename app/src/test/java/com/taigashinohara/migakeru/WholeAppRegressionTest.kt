@@ -90,7 +90,9 @@ class WholeAppRegressionTest {
         val activity = launch().get()
         assertTrue(activity.shows("鏡の自分に"))
         activity.click("スキップ")
-        assertTrue(activity.shows("セット中 0"))
+        // v0.14.2: even a skipped onboarding starts with the starter
+        // challenge in the set (opens = done).
+        assertTrue(activity.shows("セット中 1"))
         activity.click("今日")
         assertTrue(activity.shows("マイチャレンジ"))
     }
@@ -273,8 +275,30 @@ class WholeAppRegressionTest {
         activity.click("完了を試す")
         activity.click("次へ")
         activity.click("始める")
-        assertTrue(activity.shows("セット中 1"))
-        assertEquals(setOf(record.substringBefore('@')), prefs.getStringSet("ch_set", emptySet()))
+        // v0.14.2: the initial set is the starter challenge + the trial.
+        assertTrue(activity.shows("セット中 2"))
+        assertEquals(
+            setOf(MigakeruLogic.OPEN_GOAL_ID, record.substringBefore('@')),
+            prefs.getStringSet("ch_set", emptySet()),
+        )
+    }
+
+    /** v0.14.2: opening the app completes the starter challenge. */
+    @Test
+    fun starterChallengeCompletesOnOpen() {
+        setUp(challenge = MigakeruLogic.OPEN_GOAL_ID)
+        val activity = launch().get()
+        assertTrue(activity.shows("アプリを開いて目標を確認する"))
+        assertTrue(completed().contains("${MigakeruLogic.OPEN_GOAL_ID}@$date"))
+    }
+
+    /** v0.14.2: a manual uncheck of the starter wins for that day. */
+    @Test
+    fun starterChallengeStaysOffAfterManualUncheck() {
+        setUp(challenge = MigakeruLogic.OPEN_GOAL_ID)
+        prefs.edit().putStringSet("open_goal_off", setOf(date.toString())).apply()
+        launch()
+        assertFalse(completed().contains("${MigakeruLogic.OPEN_GOAL_ID}@$date"))
     }
 
     @Test

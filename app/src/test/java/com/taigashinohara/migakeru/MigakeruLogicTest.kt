@@ -305,10 +305,21 @@ class MigakeruLogicTest {
         assertTrue("greetings did not rotate: $lines", lines.toSet().size >= 2)
     }
 
+    /** v0.14.2: the starter challenge leads the catalog at 1 point. */
+    @Test
+    fun starterChallengeLeadsCatalog() {
+        val first = MigakeruLogic.CATALOG.first()
+        assertEquals(MigakeruLogic.OPEN_GOAL_ID, first.id)
+        assertEquals("アプリを開いて目標を確認する", first.label)
+        assertEquals(1, MigakeruLogic.pointsOf(first.id))
+        assertTrue(MigakeruLogic.genreById("quick")!!.itemIds.contains(first.id))
+        assertTrue(MigakeruLogic.genreById("mental")!!.itemIds.contains(first.id))
+    }
+
     /** v0.7.0: every catalog challenge carries points in 1..5. */
     @Test
     fun pointsTableCoversCatalog() {
-        assertEquals(48, MigakeruLogic.CATALOG.size)
+        assertEquals(49, MigakeruLogic.CATALOG.size)
         for (item in MigakeruLogic.CATALOG) {
             val p = MigakeruLogic.pointsOf(item.id)
             assertTrue("${item.id} points out of range: $p", p in 1..5)
@@ -327,8 +338,8 @@ class MigakeruLogicTest {
             assertTrue("${item.id} has no colour", MigakeruLogic.COLORS.containsKey(item.id))
             assertTrue("${item.id} has no tagline", MigakeruLogic.taglineOf(item.id).isNotEmpty())
         }
-        // Colours are per challenge: all 48 distinct.
-        assertEquals(48, MigakeruLogic.CATALOG.map { MigakeruLogic.colorOf(it.id) }.toSet().size)
+        // Colours are per challenge: all 49 distinct.
+        assertEquals(49, MigakeruLogic.CATALOG.map { MigakeruLogic.colorOf(it.id) }.toSet().size)
     }
 
     /** v0.10.0: genres are valid shelves and together cover the catalog. */
