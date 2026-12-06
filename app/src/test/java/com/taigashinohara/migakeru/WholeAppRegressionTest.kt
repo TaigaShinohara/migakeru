@@ -303,6 +303,52 @@ class WholeAppRegressionTest {
         assertFalse(completed().contains("${MigakeruLogic.OPEN_GOAL_ID}@$date"))
     }
 
+    /** v0.15.1: opening alone (starter-only set) never unlocks a slot. */
+    @Test
+    fun starterOnlyDaysDoNotUnlockSlots() {
+        val start = date.minusDays(4)
+        setUp(start = start, challenge = MigakeruLogic.OPEN_GOAL_ID)
+        prefs.edit().putStringSet(
+            "done", (0..4).map { "${MigakeruLogic.OPEN_GOAL_ID}@${start.plusDays(it.toLong())}" }.toSet(),
+        ).apply()
+        launch()
+        assertEquals(date.minusDays(1).toString(), prefs.getString("score_settled_until", null))
+        assertEquals(MigakeruLogic.INITIAL_SLOTS, prefs.getInt("ch_slots", MigakeruLogic.INITIAL_SLOTS))
+        assertEquals(0, prefs.getInt("ch_streak", 0))
+        assertFalse(prefs.getBoolean("ch_unlock_pending", false))
+    }
+
+    /** v0.15.1: days where the user did their own challenge still unlock as before. */
+    @Test
+    fun ownAllDoneDaysStillUnlockSlots() {
+        val start = date.minusDays(3)
+        setUp(start = start, challenge = "walk")
+        val set = setOf(MigakeruLogic.OPEN_GOAL_ID, "walk")
+        prefs.edit().putStringSet("ch_set", set)
+            .putStringSet("ch_history", setOf("$start:${MigakeruLogic.OPEN_GOAL_ID},walk"))
+            .putStringSet(
+                "done",
+                (0..2).flatMap { listOf("walk@${start.plusDays(it.toLong())}") }.toSet(),
+            ).apply()
+        launch()
+        // Starter was never ticked on those days, yet 3 own all-done days unlock a slot.
+        assertEquals(MigakeruLogic.INITIAL_SLOTS + 1, prefs.getInt("ch_slots", 0))
+    }
+
+    /** v0.15.1: the starter's auto-complete does not hide the welcome-back line. */
+    @Test
+    fun welcomeBackStillShowsAfterAGapEvenThoughTheStarterCompletes() {
+        setUp(challenge = MigakeruLogic.OPEN_GOAL_ID)
+        prefs.edit().putStringSet("done", setOf("walk@${date.minusDays(6)}")).apply()
+        val activity = launch().get()
+        assertTrue(completed().contains("${MigakeruLogic.OPEN_GOAL_ID}@$date"))
+        assertTrue(
+            activity.shows("おかえり。待ってたよ。") ||
+                activity.shows("久しぶり。今日もここからでいい。") ||
+                activity.shows("戻ってきてくれて嬉しいよ。"),
+        )
+    }
+
     @Test
     fun forecastRequiresTheRequestedDateAndIncludesTheZone() {
         val response = """

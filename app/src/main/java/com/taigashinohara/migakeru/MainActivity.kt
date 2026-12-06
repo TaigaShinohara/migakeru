@@ -633,9 +633,7 @@ class MainActivity : Activity() {
 
     /** Most recent completion day before [today]; null if none yet. */
     private fun lastActiveBefore(today: LocalDate): LocalDate? =
-        doneSet().mapNotNull {
-            runCatching { LocalDate.parse(it.substringAfter("@"), dateFmt) }.getOrNull()
-        }.filter { it.isBefore(today) }.maxOrNull()
+        MigakeruLogic.lastActiveDay(doneSet(), today)
 
     // ---------- v0.7.0: チャレンジ＆ポイント ----------
 
@@ -726,7 +724,7 @@ class MainActivity : Activity() {
             val set = setForDate(day)
             val doneIds = completionsOn(day)
             score += MigakeruLogic.dayDelta(set, doneIds, skyBonusFor(day))
-            state = MigakeruLogic.applySettledDay(state, set.isNotEmpty() && doneIds.containsAll(set))
+            state = MigakeruLogic.applySettledDay(state, MigakeruLogic.isAllDone(set, doneIds))
             cursor = day
             day = day.plusDays(1)
             guard++
@@ -1444,8 +1442,9 @@ class MainActivity : Activity() {
             val greeting = MigakeruLogic.buddyLine(
                 now().hour,
                 today,
-                doneToday,
-                items.size,
+                // v0.15.1: the auto-completed starter is not progress.
+                items.count { it.id != MigakeruLogic.OPEN_GOAL_ID && isDone(it.id, today) },
+                MigakeruLogic.ownIds(setIds).size,
                 lastActiveBefore(today),
                 unlockStreak() == MigakeruLogic.UNLOCK_STREAK_DAYS - 1 &&
                     slotCount() < MigakeruLogic.MAX_SLOTS && items.isNotEmpty(),
@@ -1464,6 +1463,13 @@ class MainActivity : Activity() {
             }
             topBar.addView(FlameFaceView(this), LinearLayout.LayoutParams(dp(40), dp(40)))
             val buddyText = label(greeting, 15f, ink, bold = true)
+            // Balanced breaks keep a short tail ("で。") from hanging alone.
+            buddyText.breakStrategy = android.text.Layout.BREAK_STRATEGY_BALANCED
+            // Break at phrase boundaries, not mid-phrase ("午後|も…").
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                buddyText.lineBreakWordStyle = android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE
+            }
+            buddyText.setLineSpacing(0f, 1.25f)
             buddyText.setPadding(dp(10), 0, dp(8), 0)
             topBar.addView(buddyText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             val scoreTexts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -1476,17 +1482,32 @@ class MainActivity : Activity() {
             topBar.addView(scoreTexts)
             page.addView(topBar, fullLp(0))
 
+            // The heading stays alone on its line (the title may wrap at a
+            // large font scale); the date and the progress share a quiet
+            // second line, so nothing is clipped however big the text is.
             val headingRow = headingWithIcon("マイチャレンジ", "ui_target", 0xFF7043)
+            (headingRow.getChildAt(1) as TextView).layoutParams =
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            page.addView(headingRow, fullLp(14))
+
             val dow = "月火水木金土日"[today.dayOfWeek.value - 1]
+            val subRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                // Align under the title (icon 34dp + its 10dp gap).
+                setPadding(dp(44), 0, 0, 0)
+            }
             val dateText = label("${today.monthValue}月${today.dayOfMonth}日（$dow）", 13f, paleBlue)
-            dateText.setPadding(dp(10), 0, 0, 0)
-            headingRow.addView(dateText)
-            headingRow.addView(View(this), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            subRow.addView(dateText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             if (items.isNotEmpty()) {
                 val dots = (1..items.size).joinToString("") { if (it <= doneToday) "●" else "○" }
-                headingRow.addView(label("$dots $doneToday/${items.size}", 13f, goldText, bold = true))
+                val progress = label("$dots $doneToday/${items.size}", 13f, goldText, bold = true)
+                progress.setPadding(dp(10), 0, 0, 0)
+                // The dots are decoration: TalkBack reads the sentence.
+                progress.contentDescription = "${items.size}件中${doneToday}件完了"
+                subRow.addView(progress)
             }
-            page.addView(headingRow, fullLp(14))
+            page.addView(subRow, fullLp(0))
 
             // K4: minimal first-run intro (one card, dismissed once, no wizard).
             if (!prefs.getBoolean("intro_done", false)) {
@@ -1705,7 +1726,7 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dp(6) }
         accCard.addView(
-            label("累計 ${doneAll.size} 回 ・ ${MigakeruLogic.earnedPoints(doneAll)} pt 分の「できた」", 15f, goldText, bold = true),
+            label("累計 ${MigakeruLogic.achievementCount(doneAll)} 回 ・ ${MigakeruLogic.earnedPoints(doneAll)} pt 分の「できた」", 15f, goldText, bold = true),
             accTotalLp,
         )
         val accChartLp = LinearLayout.LayoutParams(
@@ -2086,14 +2107,19 @@ class MainActivity : Activity() {
                 text = "プロフィール"
                 textSize = 13f
                 setTextColor(goldText)
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(20).toFloat()
-                    setStroke(dp(1), Color.argb(150, 0xD4, 0xAF, 0x37))
-                    setColor(Color.argb(30, 0xD4, 0xAF, 0x37))
-                }
+                // 40dp pill look, 48dp touch target: the inset adds the
+                // extra hit area without changing how it looks.
+                background = android.graphics.drawable.InsetDrawable(
+                    GradientDrawable().apply {
+                        cornerRadius = dp(20).toFloat()
+                        setStroke(dp(1), Color.argb(150, 0xD4, 0xAF, 0x37))
+                        setColor(Color.argb(30, 0xD4, 0xAF, 0x37))
+                    },
+                    0, dp(4), 0, dp(4),
+                )
                 setOnClickListener { showScreen(6) }
             }
-            mirrorHead.addView(profileBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)))
+            mirrorHead.addView(profileBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
             page.addView(mirrorHead)
 
             page.addView(accumulationCard(today, tall = true), fullLp(12))
@@ -2253,7 +2279,7 @@ class MainActivity : Activity() {
             if (hasPendingDays) {
                 weekCard.addView(label("精算待ちの日は、週のポイントにまだ入っていません。", 13f, subOnGlass))
             }
-            if (!weekHasPoints && weekCount == 0 && weekOffset == 0 && doneSet().isEmpty()) {
+            if (!weekHasPoints && weekCount == 0 && weekOffset == 0 && MigakeruLogic.ownDone(doneSet()).isEmpty()) {
                 weekCard.addView(label("ここに、できた日が並んでいく。", 13f, subOnGlass))
             }
             page.addView(weekCard, fullLp(16))
