@@ -2,6 +2,7 @@ package com.taigashinohara.migakeru
 
 import android.content.Context
 import android.os.Looper
+import android.text.Layout
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -13,6 +14,7 @@ import java.io.File
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -130,6 +132,26 @@ class MainActivityScreenTest {
         val activity = launch(obDone = false)
         assertNonBlank(activity, "男磨きは、モテるためじゃない。")
         shot(activity, "onboarding_entry")
+    }
+
+    /** Sentences break at phrases and balance their lines, whatever the
+     *  device locale: no "午後|も…" mid-phrase break, no one-character tail
+     *  such as "置けるよ|。" (seen on a real device in the sky invitation).
+     *  Every label shares the setting, so the sky card is checked next to
+     *  the buddy's line. */
+    @Test
+    fun sentences_breakByPhraseAndBalanced() {
+        val activity = launch(obDone = true)
+        val all = allViews(activity.window.decorView)
+        val bar = all.first { it.contentDescription?.toString()?.startsWith("応援キャラの挨拶") == true }
+        val sentences = listOf(
+            all.filterIsInstance<TextView>().first { it.text.toString().startsWith("天気に合うチャレンジを") },
+            allViews(bar).filterIsInstance<TextView>().first { it.text.length > 8 },
+        )
+        for (t in sentences) {
+            assertEquals("balanced breaks: ${t.text}", Layout.BREAK_STRATEGY_BALANCED, t.breakStrategy)
+            assertEquals("Japanese locale: ${t.text}", "ja", t.textLocale.language)
+        }
     }
 
     /** Large system font: the heading row's date and progress must stay

@@ -1028,12 +1028,42 @@ class MainActivity : Activity() {
         setOnClickListener { onClick() }
     }
 
-    private fun label(text: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
+    /**
+     * [sentence] marks running Japanese text (explanations, greetings,
+     * taglines) as opposed to a name or title; see [wrapByPhrase].
+     */
+    private fun label(
+        text: String, size: Float, color: Int, bold: Boolean = false, sentence: Boolean = false,
+    ) = TextView(this).apply {
         this.text = text
         textSize = size
         setTextColor(color)
         if (bold) typeface = Typeface.DEFAULT_BOLD
         setLineSpacing(0f, 1.6f)
+        if (sentence) wrapByPhrase()
+    }
+
+    /**
+     * Line breaking for Japanese sentences, so no text breaks mid-phrase
+     * ("午後|も…") or leaves a one-character tail ("置けるよ|。"). Balanced
+     * breaks even out the lines; the phrase dictionary (API 33+) only
+     * applies to Japanese text, whatever the device locale is, so the text
+     * is tagged as Japanese. Only for sentences: on a name such as
+     * "たんぱく質を1品足す" the dictionary does not know the word and would
+     * split it ("たんぱく|質を…"), so titles keep the default breaking.
+     */
+    private fun TextView.wrapByPhrase() {
+        // The same value in both classes; API 29+ names it in LineBreaker.
+        breakStrategy = if (android.os.Build.VERSION.SDK_INT >= 29) {
+            android.graphics.text.LineBreaker.BREAK_STRATEGY_BALANCED
+        } else {
+            @Suppress("WrongConstant")
+            android.text.Layout.BREAK_STRATEGY_BALANCED
+        }
+        textLocale = java.util.Locale.JAPANESE
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            lineBreakWordStyle = android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE
+        }
     }
 
     private fun pillarChip(pillar: String) = TextView(this).apply {
@@ -1322,8 +1352,8 @@ class MainActivity : Activity() {
     private fun buildObPage(page: LinearLayout, idx: Int) {
         when (idx) {
             0 -> { // フック
-                page.addView(label("男磨きは、モテるためじゃない。", 26f, white, bold = true))
-                page.addView(label("鏡の自分に、納得するため。", 15f, paleBlue), fullLp(8))
+                page.addView(label("男磨きは、モテるためじゃない。", 26f, white, bold = true, sentence = true))
+                page.addView(label("鏡の自分に、納得するため。", 15f, paleBlue, sentence = true), fullLp(8))
                 val ring = TextView(this).apply {
                     text = "鏡"
                     textSize = 40f
@@ -1357,7 +1387,7 @@ class MainActivity : Activity() {
             }
             1 -> { // 選択（1問だけ・3択・3つ目は逃げ道）
                 page.addView(label("今いちばん気になるのは？", 26f, white, bold = true))
-                page.addView(label("選んだ内容で、最初の提案が少し変わる。", 15f, paleBlue), fullLp(8))
+                page.addView(label("選んだ内容で、最初の提案が少し変わる。", 15f, paleBlue, sentence = true), fullLp(8))
                 val praise = label("", 15f, white, bold = true).apply { alpha = 0f }
                 var chosen = false
                 fun choose(v: View, pillar: String?) {
@@ -1376,7 +1406,7 @@ class MainActivity : Activity() {
                 page.addView(praise, fullLp(24))
             }
             2 -> {
-                page.addView(label("自分のペースで選ぶ。", 26f, white, bold = true))
+                page.addView(label("自分のペースで選ぶ。", 26f, white, bold = true, sentence = true))
                 page.addView(label(
                     "チャレンジは初めに最大3つ。${obFocus?.let { "$it の候補を先に並べるよ。" }.orEmpty()}",
                     15f, paleBlue,
@@ -1394,8 +1424,8 @@ class MainActivity : Activity() {
                 val trialPillar = obFocus ?: Item.KARADA
                 val item = MigakeruLogic.CATALOG.filter { it.pillar == trialPillar }
                     .minByOrNull { MigakeruLogic.pointsOf(it.id) } ?: MigakeruLogic.CATALOG.first()
-                page.addView(label("試しに、タップしてみて。", 26f, white, bold = true))
-                page.addView(label("これは本物の記録になる。タップで完了を試せる。", 15f, paleBlue), fullLp(8))
+                page.addView(label("試しに、タップしてみて。", 26f, white, bold = true, sentence = true))
+                page.addView(label("これは本物の記録になる。タップで完了を試せる。", 15f, paleBlue, sentence = true), fullLp(8))
                 val praise = label("", 15f, white, bold = true).apply { alpha = 0f }
                 var trialDone = isDone(item.id, today)
                 // Built inline (not miniRow) so the mark can flip in place.
@@ -1464,7 +1494,7 @@ class MainActivity : Activity() {
                 page.addView(ghostButton("あとで試す") { finishOnboarding(quiet = true) }, fullLp(24))
             }
             else -> { // 接続
-                page.addView(label("最初のチャレンジ選びが、待っている。", 26f, white, bold = true))
+                page.addView(label("最初のチャレンジ選びが、待っている。", 26f, white, bold = true, sentence = true))
                 page.addView(
                     label(
                         if (prefs.getString("ob_trial_date", null) == today().toString())
@@ -1529,16 +1559,8 @@ class MainActivity : Activity() {
                 }.also { topBar.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)) }
             } else topBar
             buddyRow.addView(FlameFaceView(this), LinearLayout.LayoutParams(dp(40), dp(40)))
-            val buddyText = label(greeting, 15f, ink, bold = true)
-            // Balanced breaks keep a short tail ("で。") from hanging alone.
-            buddyText.breakStrategy = android.text.Layout.BREAK_STRATEGY_BALANCED
-            // Break at phrase boundaries, not mid-phrase ("午後|も…"). The
-            // phrase dictionary only applies to Japanese text, whatever the
-            // device locale is, so the line is tagged as such.
-            buddyText.textLocale = java.util.Locale.JAPANESE
-            if (android.os.Build.VERSION.SDK_INT >= 33) {
-                buddyText.lineBreakWordStyle = android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE
-            }
+            // label() already breaks at phrases and balances the lines.
+            val buddyText = label(greeting, 15f, ink, bold = true, sentence = true)
             // CJK fonts already carry generous line height; a fixed small
             // extra (not a multiplier) keeps a 1.6x font from ballooning.
             buddyText.setLineSpacing(dp(2).toFloat(), 1f)
@@ -1758,7 +1780,7 @@ class MainActivity : Activity() {
                 val flagLp = LinearLayout.LayoutParams(dp(46), dp(46))
                 flagLp.gravity = Gravity.CENTER_HORIZONTAL
                 box.addView(ChallengeIconView(this, "decide", 0xFF5252), flagLp)
-                val unlockText = label("枠が増えたよ。チャレンジをもう1つ、自分に課せる。", 15f, ink, bold = true)
+                val unlockText = label("枠が増えたよ。チャレンジをもう1つ、自分に課せる。", 15f, ink, bold = true, sentence = true)
                 unlockText.gravity = Gravity.CENTER
                 box.addView(unlockText, fullLp(8))
                 box.addView(primaryButton("チャレンジを選ぶ") { showScreen(4) }, fullLp(12))
@@ -1871,7 +1893,7 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(6) }
             box.addView(
-                label("天気に合うチャレンジを、毎朝1つだけ置けるよ。", 13f, subOnGlass),
+                label("天気に合うチャレンジを、毎朝1つだけ置けるよ。", 13f, subOnGlass, sentence = true),
                 inviteLp,
             )
             // v0.13.1: the invitation stays slim — two small buttons
@@ -1903,7 +1925,7 @@ class MainActivity : Activity() {
                 background = card()
                 setPadding(dp(16), dp(14), dp(16), dp(14))
                 addView(label("今日の空", 17f, ink, bold = true))
-                addView(label(skyError ?: "今日の予報を取得中", 13f, subOnGlass), fullLp(6))
+                addView(label(skyError ?: "今日の予報を取得中", 13f, subOnGlass, sentence = true), fullLp(6))
                 if (skyError != null) addView(ghostButton("天気を再取得") {
                     maybeFetchSky()
                     showScreen(0)
@@ -1940,12 +1962,12 @@ class MainActivity : Activity() {
         val msgLp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dp(6) }
-        box.addView(label(MigakeruLogic.skyMessage(kind, welcomeBack), 13f, subOnGlass), msgLp)
+        box.addView(label(MigakeruLogic.skyMessage(kind, welcomeBack), 13f, subOnGlass, sentence = true), msgLp)
 
         val bonus = skyBonusFor(today)
         if (bonus != null) {
             box.addView(
-                label("おすすめは、今日の分に入ってるよ。", 13f, paleBlue),
+                label("おすすめは、今日の分に入ってるよ。", 13f, paleBlue, sentence = true),
                 msgLp,
             )
         } else {
@@ -1987,7 +2009,7 @@ class MainActivity : Activity() {
             page.addView(label("セット中 ${setIds.size} / 枠 $slots", 17f, white, bold = true), fullLp(8))
             page.addView(label(
                 "セット中は毎日、未完了1件 −1 pt。休みたい項目は当日中に外せます。全て外した日は連続達成が途切れます。",
-                13f, subOnGlass,
+                13f, subOnGlass, sentence = true,
             ), fullLp(8))
             // v0.10.0: genre shelves — chips switch the catalog between
             // the pillar view (ぜんぶ) and one cross-cutting genre.
@@ -2154,7 +2176,7 @@ class MainActivity : Activity() {
         name.gravity = Gravity.CENTER_VERTICAL
         name.minimumHeight = dp(58)
         cardView.addView(name, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))
-        val cheer = label(MigakeruLogic.taglineOf(item.id), 13f, subOnGlass)
+        val cheer = label(MigakeruLogic.taglineOf(item.id), 13f, subOnGlass, sentence = true)
         cheer.minimumHeight = dp(46)
         cardView.addView(cheer, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))
         when {
@@ -2355,10 +2377,10 @@ class MainActivity : Activity() {
             }
             weekCard.addView(totalRow)
             if (hasPendingDays) {
-                weekCard.addView(label("精算待ちの日は、週のポイントにまだ入っていません。", 13f, subOnGlass))
+                weekCard.addView(label("精算待ちの日は、週のポイントにまだ入っていません。", 13f, subOnGlass, sentence = true))
             }
             if (!weekHasPoints && weekCount == 0 && weekOffset == 0 && MigakeruLogic.ownDone(doneSet()).isEmpty()) {
-                weekCard.addView(label("ここに、できた日が並んでいく。", 13f, subOnGlass))
+                weekCard.addView(label("ここに、できた日が並んでいく。", 13f, subOnGlass, sentence = true))
             }
             page.addView(weekCard, fullLp(16))
 
@@ -2431,7 +2453,7 @@ class MainActivity : Activity() {
                     page.addView(box, fullLp(12))
                 }
                 page.addView(
-                    label("前の方式で身につけた習慣の記録。これからもここに残る。", 13f, paleBlue),
+                    label("前の方式で身につけた習慣の記録。これからもここに残る。", 13f, paleBlue, sentence = true),
                     fullLp(8),
                 )
             }
@@ -2524,7 +2546,7 @@ class MainActivity : Activity() {
             head.addView(label(if (open) "−" else "＋", 17f, subOnGlass, bold = true))
             box.addView(head)
             if (open) {
-                box.addView(label(g.body, 15f, subOnGlass))
+                box.addView(label(g.body, 15f, subOnGlass, sentence = true))
                 // v0.11.2: reading turns into doing — the guide's challenge
                 // can be set right here, so the page has a use, not just text.
                 val item = MigakeruLogic.itemById(g.icon)
@@ -2538,7 +2560,7 @@ class MainActivity : Activity() {
                             label("今日のチャレンジにセット中", 13f, goldText, bold = true), actionLp,
                         )
                         set.size >= slotCount() -> box.addView(
-                            label("枠がいっぱい。入れ替えは今日の画面から。", 13f, paleBlue), actionLp,
+                            label("枠がいっぱい。入れ替えは今日の画面から。", 13f, paleBlue, sentence = true), actionLp,
                         )
                         else -> box.addView(lightButton("このチャレンジをセットする") {
                             saveChallengeSet(set + item.id)
@@ -2598,16 +2620,16 @@ class MainActivity : Activity() {
                     healthPermissionMissing -> "読み取りが許可されていません。タップで記録できます"
                     else -> "連携中。Androidで許可された項目を読み取り、対応するチャレンジを自動チェックします"
                 }
-                hcCard.addView(label(status, 15f, ink))
+                hcCard.addView(label(status, 15f, ink, sentence = true))
                 hcCard.addView(ghostButton("再試行") { refreshDate() }, fullLp(12))
                 hcCard.addView(ghostButton("許可を見直す") { requestHealthPermissions() }, fullLp(12))
                 hcCard.addView(ghostButton("連携をやめる") { disconnectHealth() }, fullLp(12))
             }
             !hcSource.isAvailable() -> {
-                hcCard.addView(label("この端末では Health Connect が使えないみたい。タップ記録だけで大丈夫。", 15f, ink))
+                hcCard.addView(label("この端末では Health Connect が使えないみたい。タップ記録だけで大丈夫。", 15f, ink, sentence = true))
             }
             else -> {
-                hcCard.addView(label("歩数や運動のデータとつなぐと、できたチャレンジが自動でチェックされる。読み取りだけ、任意。", 15f, ink))
+                hcCard.addView(label("歩数や運動のデータとつなぐと、できたチャレンジが自動でチェックされる。読み取りだけ、任意。", 15f, ink, sentence = true))
                 hcCard.addView(primaryButton("ヘルスケアと連携する") { requestHealthPermissions() }, fullLp(12))
             }
         }
