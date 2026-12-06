@@ -226,10 +226,11 @@ class MainActivity : Activity() {
     // ---------- バック操作 ----------
     // Sub-screens (catalog / guide / profile) step back to their parent,
     // the same destination as their on-screen "‹ …にもどる" button; the
-    // two top screens fall through to the system (leave the app).
+    // mirror tab returns to the first tab (今日), and only 今日 falls
+    // through to the system (leave the app).
     // API 33+: a framework OnBackInvokedCallback, registered only while
-    // a sub-screen is shown so the system's predictive back-to-home
-    // animation stays intact on the top screens. API 26–32 have no such
+    // the current screen has a back target so the system's predictive
+    // back-to-home animation stays intact on 今日. API 26–32 have no such
     // dispatcher and no androidx.activity dependency is worth adding for
     // them, so onBackPressed delegates to the same handler.
     private val backCallback by lazy(LazyThreadSafetyMode.NONE) {
@@ -238,7 +239,7 @@ class MainActivity : Activity() {
     private var backCallbackRegistered = false
 
     private fun handleBack(): Boolean {
-        val parent = if (mainShown) SCREEN_PARENT[currentTab] else null
+        val parent = if (mainShown) BACK_TARGET[currentTab] else null
         if (parent == null) return false
         showScreen(parent)
         return true
@@ -246,7 +247,7 @@ class MainActivity : Activity() {
 
     private fun updateBackCallback() {
         if (Build.VERSION.SDK_INT < 33) return
-        val want = mainShown && currentTab in SCREEN_PARENT
+        val want = mainShown && currentTab in BACK_TARGET
         if (want == backCallbackRegistered) return
         val cb = backCallback ?: return
         if (want) {
@@ -495,6 +496,10 @@ class MainActivity : Activity() {
             val off = openGoalOffDates()
             val day = date.format(dateFmt)
             if (done) off.remove(day) else off.add(day)
+            // Only today's entry is ever read, so older days are dropped
+            // on every write (ISO dates compare correctly as strings).
+            val todayKey = today().format(dateFmt)
+            off.removeAll { it < todayKey }
             editor.putStringSet("open_goal_off", off)
         }
         editor.apply()
@@ -1124,6 +1129,10 @@ class MainActivity : Activity() {
         // sub-screen visually belongs to.
         val SCREEN_PARENT = mapOf(4 to 0, 5 to 4, 6 to 1)
         val VALID_SCREENS = setOf(0, 1) + SCREEN_PARENT.keys
+
+        // Back destinations: the sub-screens' parents, plus 鏡 → 今日 (the
+        // second tab returns to the first; 今日 itself leaves the app).
+        val BACK_TARGET = SCREEN_PARENT + (1 to 0)
 
         fun ownerTabOf(screen: Int): Int =
             generateSequence(screen) { SCREEN_PARENT[it] }.last()

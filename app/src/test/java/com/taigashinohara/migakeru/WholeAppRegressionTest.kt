@@ -303,6 +303,29 @@ class WholeAppRegressionTest {
         assertFalse(completed().contains("${MigakeruLogic.OPEN_GOAL_ID}@$date"))
     }
 
+    private fun toggleStarter(activity: MainActivity) {
+        views(activity.window.decorView).first {
+            it.isClickable && it.contentDescription?.toString()?.endsWith("：アプリを開いて目標を確認する") == true
+        }.performClick()
+        idle()
+    }
+
+    /** Only today's manual-off entry is read, so writes drop older days. */
+    @Test
+    fun starterManualOffPrunesPastDatesButKeepsToday() {
+        setUp(challenge = MigakeruLogic.OPEN_GOAL_ID)
+        prefs.edit().putStringSet(
+            "open_goal_off", setOf(date.minusDays(9).toString(), date.minusDays(1).toString()),
+        ).apply()
+        val activity = launch().get()
+        assertTrue(completed().contains("${MigakeruLogic.OPEN_GOAL_ID}@$date"))
+        toggleStarter(activity)
+        assertEquals(setOf(date.toString()), prefs.getStringSet("open_goal_off", emptySet()))
+        // Re-checking removes today's entry and stays idempotent.
+        toggleStarter(activity)
+        assertEquals(emptySet<String>(), prefs.getStringSet("open_goal_off", emptySet()))
+    }
+
     /** v0.15.1: opening alone (starter-only set) never unlocks a slot. */
     @Test
     fun starterOnlyDaysDoNotUnlockSlots() {
