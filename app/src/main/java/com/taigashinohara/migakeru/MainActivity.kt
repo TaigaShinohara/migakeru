@@ -1511,32 +1511,53 @@ class MainActivity : Activity() {
             // immediately. The total already includes today: what he
             // earned this morning is inside the number, not beside it.
             val earnedToday = MigakeruLogic.dayEarned(setIds, completionsOn(today), skyBonusFor(today))
+            // At a large font scale the points column would leave the line
+            // only ~8 characters, forcing mid-phrase breaks, so the points
+            // drop below the line instead of sitting beside it.
+            val largeText = resources.configuration.fontScale >= 1.3f
             val topBar = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+                orientation = if (largeText) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+                gravity = if (largeText) Gravity.NO_GRAVITY else Gravity.CENTER_VERTICAL
                 background = card()
                 setPadding(dp(10), dp(8), dp(14), dp(8))
                 contentDescription = "応援キャラの挨拶：$greeting"
             }
-            topBar.addView(FlameFaceView(this), LinearLayout.LayoutParams(dp(40), dp(40)))
+            val buddyRow = if (largeText) {
+                LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }.also { topBar.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)) }
+            } else topBar
+            buddyRow.addView(FlameFaceView(this), LinearLayout.LayoutParams(dp(40), dp(40)))
             val buddyText = label(greeting, 15f, ink, bold = true)
             // Balanced breaks keep a short tail ("で。") from hanging alone.
             buddyText.breakStrategy = android.text.Layout.BREAK_STRATEGY_BALANCED
-            // Break at phrase boundaries, not mid-phrase ("午後|も…").
+            // Break at phrase boundaries, not mid-phrase ("午後|も…"). The
+            // phrase dictionary only applies to Japanese text, whatever the
+            // device locale is, so the line is tagged as such.
+            buddyText.textLocale = java.util.Locale.JAPANESE
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 buddyText.lineBreakWordStyle = android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE
             }
-            buddyText.setLineSpacing(0f, 1.25f)
+            // CJK fonts already carry generous line height; a fixed small
+            // extra (not a multiplier) keeps a 1.6x font from ballooning.
+            buddyText.setLineSpacing(dp(2).toFloat(), 1f)
             buddyText.setPadding(dp(10), 0, dp(8), 0)
-            topBar.addView(buddyText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            val scoreTexts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            buddyRow.addView(buddyText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val scoreTexts = LinearLayout(this).apply {
+                orientation = if (largeText) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+                gravity = if (largeText) Gravity.END or Gravity.BOTTOM else Gravity.NO_GRAVITY
+            }
             val totalText = label("${scoreTotal() + earnedToday} pt", 20f, ink, bold = true)
             totalText.gravity = Gravity.END
             scoreTexts.addView(totalText)
             val todayPtsText = label("今日 +$earnedToday", 13f, goldText, bold = true)
             todayPtsText.gravity = Gravity.END
+            if (largeText) todayPtsText.setPadding(dp(10), 0, 0, 0)
             scoreTexts.addView(todayPtsText)
-            topBar.addView(scoreTexts)
+            if (largeText) {
+                topBar.addView(scoreTexts, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            } else topBar.addView(scoreTexts)
             page.addView(topBar, fullLp(0))
 
             // The heading stays alone on its line (the title may wrap at a
