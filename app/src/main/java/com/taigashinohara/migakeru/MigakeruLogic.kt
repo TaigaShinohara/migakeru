@@ -313,10 +313,47 @@ object MigakeruLogic {
     private fun doneDate(entry: String): LocalDate? =
         runCatching { LocalDate.parse(entry.substringAfterLast('@')) }.getOrNull()
 
+    // ---- v0.15.1: 「自動で付く完了」と「本人の行為による完了」を分ける ----
+    //
+    // open_goal は開いた瞬間に自動で完了する（ユーザー指示・1pt・チェック
+    // リストが1件埋まる体験は残す）。ただし本人の行為ではないので、
+    // 「続けた」「積み重ねた」「全部できた」を測る判定からは外す：
+    // 連続日数・累計・グラフ・枠解放の all-done・バディの台詞・復帰判定。
+    // ポイント残高（score_total）と今日の獲得は従来どおり 1pt を数える。
+    // 保存データ（"open_goal@日付"）は一切書き換えず、読む側で除く
+    // ので、過去の記録も同じ規則で決定的・冪等に再解釈される。
+
+    /** True for completions the app grants by itself (not the user's act). */
+    fun isAutoCompletion(entry: String): Boolean =
+        entry.substringBeforeLast('@') == OPEN_GOAL_ID
+
+    /** [done] without the auto-granted completions. */
+    fun ownDone(done: Set<String>): Set<String> = done.filterNot { isAutoCompletion(it) }.toSet()
+
+    /** Challenge ids the user must act on themselves (starter excluded). */
+    fun ownIds(ids: Collection<String>): List<String> = ids.filter { it != OPEN_GOAL_ID }
+
+    /** 累計「できた」回数 — the user's own completions only. */
+    fun achievementCount(done: Set<String>): Int = ownDone(done).count { doneDate(it) != null }
+
+    /**
+     * Did the user finish their whole set (settlement all-done)? The
+     * starter is ignored on both sides, and a set with nothing but the
+     * starter can never be all-done — opening the app alone is not it.
+     */
+    fun isAllDone(setIds: List<String>, doneIds: Set<String>): Boolean {
+        val own = ownIds(setIds)
+        return own.isNotEmpty() && doneIds.containsAll(own)
+    }
+
+    /** Most recent day before [today] with a completion of the user's own. */
+    fun lastActiveDay(done: Set<String>, today: LocalDate): LocalDate? =
+        ownDone(done).mapNotNull { doneDate(it) }.filter { it.isBefore(today) }.maxOrNull()
+
     /** Completions per day over the window ending at [end], oldest first. */
     fun dailyCounts(done: Set<String>, end: LocalDate, days: Int): List<Int> {
         val byDay = HashMap<LocalDate, Int>()
-        for (e in done) {
+        for (e in ownDone(done)) {
             val d = doneDate(e) ?: continue
             byDay[d] = (byDay[d] ?: 0) + 1
         }
@@ -327,14 +364,14 @@ object MigakeruLogic {
      *  history is folded into the first day, so the mountain never resets). */
     fun cumulativeSeries(done: Set<String>, end: LocalDate, days: Int): List<Int> {
         val start = end.minusDays((days - 1).toLong())
-        var run = done.count { e -> doneDate(e)?.isBefore(start) == true }
+        var run = ownDone(done).count { e -> doneDate(e)?.isBefore(start) == true }
         return dailyCounts(done, end, days).map { c -> run += c; run }
     }
 
     /** Consecutive days with at least one completion, ending today — or
      *  yesterday, so a fresh morning does not read as a broken streak. */
     fun currentStreak(done: Set<String>, today: LocalDate): Int {
-        val days = done.mapNotNull { doneDate(it) }.toSet()
+        val days = ownDone(done).mapNotNull { doneDate(it) }.toSet()
         var cursor = if (today in days) today else today.minusDays(1)
         var streak = 0
         while (cursor in days) {
@@ -347,7 +384,7 @@ object MigakeruLogic {
     /** Points earned from completions alone (settlement misses are not
      *  subtracted — this is the pride number, not the balance). */
     fun earnedPoints(done: Set<String>): Int =
-        done.sumOf { e ->
+        ownDone(done).sumOf { e ->
             val id = e.substringBeforeLast('@')
             if (doneDate(e) != null && itemById(id) != null) pointsOf(id) else 0
         }

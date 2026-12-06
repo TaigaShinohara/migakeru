@@ -633,9 +633,7 @@ class MainActivity : Activity() {
 
     /** Most recent completion day before [today]; null if none yet. */
     private fun lastActiveBefore(today: LocalDate): LocalDate? =
-        doneSet().mapNotNull {
-            runCatching { LocalDate.parse(it.substringAfter("@"), dateFmt) }.getOrNull()
-        }.filter { it.isBefore(today) }.maxOrNull()
+        MigakeruLogic.lastActiveDay(doneSet(), today)
 
     // ---------- v0.7.0: チャレンジ＆ポイント ----------
 
@@ -726,7 +724,7 @@ class MainActivity : Activity() {
             val set = setForDate(day)
             val doneIds = completionsOn(day)
             score += MigakeruLogic.dayDelta(set, doneIds, skyBonusFor(day))
-            state = MigakeruLogic.applySettledDay(state, set.isNotEmpty() && doneIds.containsAll(set))
+            state = MigakeruLogic.applySettledDay(state, MigakeruLogic.isAllDone(set, doneIds))
             cursor = day
             day = day.plusDays(1)
             guard++
@@ -1444,8 +1442,9 @@ class MainActivity : Activity() {
             val greeting = MigakeruLogic.buddyLine(
                 now().hour,
                 today,
-                doneToday,
-                items.size,
+                // v0.15.1: the auto-completed starter is not progress.
+                items.count { it.id != MigakeruLogic.OPEN_GOAL_ID && isDone(it.id, today) },
+                MigakeruLogic.ownIds(setIds).size,
                 lastActiveBefore(today),
                 unlockStreak() == MigakeruLogic.UNLOCK_STREAK_DAYS - 1 &&
                     slotCount() < MigakeruLogic.MAX_SLOTS && items.isNotEmpty(),
@@ -1705,7 +1704,7 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dp(6) }
         accCard.addView(
-            label("累計 ${doneAll.size} 回 ・ ${MigakeruLogic.earnedPoints(doneAll)} pt 分の「できた」", 15f, goldText, bold = true),
+            label("累計 ${MigakeruLogic.achievementCount(doneAll)} 回 ・ ${MigakeruLogic.earnedPoints(doneAll)} pt 分の「できた」", 15f, goldText, bold = true),
             accTotalLp,
         )
         val accChartLp = LinearLayout.LayoutParams(
@@ -2253,7 +2252,7 @@ class MainActivity : Activity() {
             if (hasPendingDays) {
                 weekCard.addView(label("精算待ちの日は、週のポイントにまだ入っていません。", 13f, subOnGlass))
             }
-            if (!weekHasPoints && weekCount == 0 && weekOffset == 0 && doneSet().isEmpty()) {
+            if (!weekHasPoints && weekCount == 0 && weekOffset == 0 && MigakeruLogic.ownDone(doneSet()).isEmpty()) {
                 weekCard.addView(label("ここに、できた日が並んでいく。", 13f, subOnGlass))
             }
             page.addView(weekCard, fullLp(16))
