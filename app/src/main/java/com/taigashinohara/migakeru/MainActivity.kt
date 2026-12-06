@@ -1463,6 +1463,13 @@ class MainActivity : Activity() {
             }
             topBar.addView(FlameFaceView(this), LinearLayout.LayoutParams(dp(40), dp(40)))
             val buddyText = label(greeting, 15f, ink, bold = true)
+            // Balanced breaks keep a short tail ("で。") from hanging alone.
+            buddyText.breakStrategy = android.text.Layout.BREAK_STRATEGY_BALANCED
+            // Break at phrase boundaries, not mid-phrase ("午後|も…").
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                buddyText.lineBreakWordStyle = android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE
+            }
+            buddyText.setLineSpacing(0f, 1.25f)
             buddyText.setPadding(dp(10), 0, dp(8), 0)
             topBar.addView(buddyText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             val scoreTexts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -1475,17 +1482,32 @@ class MainActivity : Activity() {
             topBar.addView(scoreTexts)
             page.addView(topBar, fullLp(0))
 
+            // The heading stays alone on its line (the title may wrap at a
+            // large font scale); the date and the progress share a quiet
+            // second line, so nothing is clipped however big the text is.
             val headingRow = headingWithIcon("マイチャレンジ", "ui_target", 0xFF7043)
+            (headingRow.getChildAt(1) as TextView).layoutParams =
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            page.addView(headingRow, fullLp(14))
+
             val dow = "月火水木金土日"[today.dayOfWeek.value - 1]
+            val subRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                // Align under the title (icon 34dp + its 10dp gap).
+                setPadding(dp(44), 0, 0, 0)
+            }
             val dateText = label("${today.monthValue}月${today.dayOfMonth}日（$dow）", 13f, paleBlue)
-            dateText.setPadding(dp(10), 0, 0, 0)
-            headingRow.addView(dateText)
-            headingRow.addView(View(this), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            subRow.addView(dateText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             if (items.isNotEmpty()) {
                 val dots = (1..items.size).joinToString("") { if (it <= doneToday) "●" else "○" }
-                headingRow.addView(label("$dots $doneToday/${items.size}", 13f, goldText, bold = true))
+                val progress = label("$dots $doneToday/${items.size}", 13f, goldText, bold = true)
+                progress.setPadding(dp(10), 0, 0, 0)
+                // The dots are decoration: TalkBack reads the sentence.
+                progress.contentDescription = "${items.size}件中${doneToday}件完了"
+                subRow.addView(progress)
             }
-            page.addView(headingRow, fullLp(14))
+            page.addView(subRow, fullLp(0))
 
             // K4: minimal first-run intro (one card, dismissed once, no wizard).
             if (!prefs.getBoolean("intro_done", false)) {
@@ -2085,14 +2107,19 @@ class MainActivity : Activity() {
                 text = "プロフィール"
                 textSize = 13f
                 setTextColor(goldText)
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(20).toFloat()
-                    setStroke(dp(1), Color.argb(150, 0xD4, 0xAF, 0x37))
-                    setColor(Color.argb(30, 0xD4, 0xAF, 0x37))
-                }
+                // 40dp pill look, 48dp touch target: the inset adds the
+                // extra hit area without changing how it looks.
+                background = android.graphics.drawable.InsetDrawable(
+                    GradientDrawable().apply {
+                        cornerRadius = dp(20).toFloat()
+                        setStroke(dp(1), Color.argb(150, 0xD4, 0xAF, 0x37))
+                        setColor(Color.argb(30, 0xD4, 0xAF, 0x37))
+                    },
+                    0, dp(4), 0, dp(4),
+                )
                 setOnClickListener { showScreen(6) }
             }
-            mirrorHead.addView(profileBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)))
+            mirrorHead.addView(profileBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
             page.addView(mirrorHead)
 
             page.addView(accumulationCard(today, tall = true), fullLp(12))
