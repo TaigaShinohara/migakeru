@@ -330,4 +330,100 @@ class MainActivityScreenTest {
             prefs.getInt("score_total", -1) == MigakeruLogic.pointsOf("plank"),
         )
     }
+
+    // ---- v0.15.1: 画面の復元とバック操作 ----
+
+    private fun recreated(activity: MainActivity): MainActivity {
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+        val state = android.os.Bundle()
+        // Same path the system takes on rotation / process re-creation.
+        val m = android.app.Activity::class.java.getDeclaredMethod("performSaveInstanceState", android.os.Bundle::class.java)
+        m.isAccessible = true
+        m.invoke(activity, state)
+        controller.get().now = { fixedTime }
+        val next = controller.setup(state).get()
+        settle(next.window.decorView)
+        return next
+    }
+
+    /** What the system does for a back gesture on API 33+: invoke the
+     *  top registered OnBackInvokedCallback — ours on a sub-screen, the
+     *  Activity's default (onBackPressed → finish) otherwise. */
+    private fun pressBack(activity: MainActivity) {
+        // Activity hands out a proxy; unwrap to the real (hidden) dispatcher.
+        fun field(o: Any, name: String): Any? =
+            generateSequence<Class<*>>(o.javaClass) { it.superclass }
+                .firstNotNullOfOrNull { c -> runCatching { c.getDeclaredField(name) }.getOrNull() }
+                ?.also { it.isAccessible = true }?.get(o)
+        var dispatcher: Any = activity.onBackInvokedDispatcher
+        while (true) dispatcher = field(dispatcher, "mActualDispatcher") ?: break
+        val getTop = dispatcher.javaClass.getMethod("getTopCallback")
+        val top = getTop.invoke(dispatcher) as android.window.OnBackInvokedCallback
+        top.onBackInvoked()
+        settle(activity.window.decorView)
+    }
+
+    @Test
+    fun guideScreen_survivesRecreate() {
+        val activity = launch(obDone = true)
+        openGuide(activity)
+        val next = recreated(activity)
+        assertNonBlank(next, "整え図鑑", "からだ")
+    }
+
+    @Test
+    fun profileScreen_survivesRecreate() {
+        val activity = launch(obDone = true)
+        clickTab(activity, "鏡")
+        clickTab(activity, "プロフィール")
+        val next = recreated(activity)
+        assertNonBlank(next, "プロフィール", "ヘルスケア連携")
+    }
+
+    @Test
+    fun back_guideToCatalogToToday() {
+        val activity = launch(obDone = true)
+        openGuide(activity)
+        pressBack(activity)
+        assertNonBlank(activity, "‹ 今日にもどる")
+        assertTrue("catalog back must not finish yet", !activity.isFinishing)
+        pressBack(activity)
+        assertNonBlank(activity, "今日")
+        assertTrue("still on catalog", texts(activity.window.decorView).none { it.contains("‹ 今日にもどる") })
+        assertTrue("sub-screen back must not finish", !activity.isFinishing)
+        pressBack(activity)
+        assertTrue("today is top: back leaves the app", activity.isFinishing)
+    }
+
+    @Test
+    fun back_profileToMirror() {
+        val activity = launch(obDone = true)
+        clickTab(activity, "鏡")
+        clickTab(activity, "プロフィール")
+        pressBack(activity)
+        assertTrue("profile still shown", texts(activity.window.decorView).none { it.contains("‹ 鏡にもどる") })
+        assertTrue("profile back must not finish", !activity.isFinishing)
+        pressBack(activity)
+        assertTrue("mirror is top: back leaves the app", activity.isFinishing)
+    }
+
+    /** API 26–32 path: no dispatcher, onBackPressed does the same. */
+    @Test
+    fun back_onBackPressed_matchesGesture() {
+        val activity = launch(obDone = true)
+        openGuide(activity)
+        activity.onBackPressed()
+        settle(activity.window.decorView)
+        assertNonBlank(activity, "‹ 今日にもどる")
+        activity.onBackPressed()
+        activity.onBackPressed()
+        assertTrue("today back should finish", activity.isFinishing)
+    }
+
+    @Test
+    fun back_duringOnboarding_isNotIntercepted() {
+        val activity = launch(obDone = false)
+        pressBack(activity)
+        assertTrue("onboarding back falls through to the system", activity.isFinishing)
+    }
 }

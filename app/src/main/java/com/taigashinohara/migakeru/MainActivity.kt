@@ -19,6 +19,8 @@ import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -168,7 +170,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         savedInstanceState?.let { state ->
-            currentTab = state.getInt("tab").coerceIn(0, 4)
+            currentTab = state.getInt("tab").takeIf { it in VALID_SCREENS } ?: 0
             weekOffset = state.getInt("week_offset")
             openGuide = state.getInt("open_guide", -1)
             journalOpenKey = state.getString("open_journal")
@@ -219,6 +221,45 @@ class MainActivity : Activity() {
         })
         outState.putInt("onboarding_page", obPage)
         outState.putString("onboarding_focus", obFocus)
+    }
+
+    // ---------- バック操作 ----------
+    // Sub-screens (catalog / guide / profile) step back to their parent,
+    // the same destination as their on-screen "‹ …にもどる" button; the
+    // two top screens fall through to the system (leave the app).
+    // API 33+: a framework OnBackInvokedCallback, registered only while
+    // a sub-screen is shown so the system's predictive back-to-home
+    // animation stays intact on the top screens. API 26–32 have no such
+    // dispatcher and no androidx.activity dependency is worth adding for
+    // them, so onBackPressed delegates to the same handler.
+    private val backCallback by lazy(LazyThreadSafetyMode.NONE) {
+        if (Build.VERSION.SDK_INT >= 33) OnBackInvokedCallback { handleBack() } else null
+    }
+    private var backCallbackRegistered = false
+
+    private fun handleBack(): Boolean {
+        val parent = if (mainShown) SCREEN_PARENT[currentTab] else null
+        if (parent == null) return false
+        showScreen(parent)
+        return true
+    }
+
+    private fun updateBackCallback() {
+        if (Build.VERSION.SDK_INT < 33) return
+        val want = mainShown && currentTab in SCREEN_PARENT
+        if (want == backCallbackRegistered) return
+        val cb = backCallback ?: return
+        if (want) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
+        } else {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb)
+        }
+        backCallbackRegistered = want
+    }
+
+    @Deprecated("API 26-32 only; API 33+ uses OnBackInvokedCallback")
+    override fun onBackPressed() {
+        if (!handleBack()) @Suppress("DEPRECATION") super.onBackPressed()
     }
 
     override fun onDestroy() {
@@ -1035,14 +1076,11 @@ class MainActivity : Activity() {
 
     private fun showScreen(index: Int) {
         currentTab = index
+        updateBackCallback()
         tabButtons.forEachIndexed { i, b ->
             // Sub-screens belong to a tab visually: catalog (4) and
             // guide (5) under 今日， profile (6) under 鏡.
-            val ownerTab = when (index) {
-                4, 5 -> 0
-                6 -> 1
-                else -> index
-            }
+            val ownerTab = ownerTabOf(index)
             val selected = i == ownerTab
             b.isSelected = selected
             b.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
@@ -1080,6 +1118,16 @@ class MainActivity : Activity() {
     // Hook, focus, scoring, first completion, then challenge selection.
 
     private companion object {
+        // Screen numbers: 0 今日 / 1 鏡 are the tabs; 4 catalog, 5 guide
+        // and 6 profile are sub-screens. SCREEN_PARENT is the single
+        // source of truth for both the back destination and which tab a
+        // sub-screen visually belongs to.
+        val SCREEN_PARENT = mapOf(4 to 0, 5 to 4, 6 to 1)
+        val VALID_SCREENS = setOf(0, 1) + SCREEN_PARENT.keys
+
+        fun ownerTabOf(screen: Int): Int =
+            generateSequence(screen) { SCREEN_PARENT[it] }.last()
+
         const val OB_TOTAL = 5
         const val OB_TRIAL = 3
         const val REQ_HC_PERMISSIONS = 4110
