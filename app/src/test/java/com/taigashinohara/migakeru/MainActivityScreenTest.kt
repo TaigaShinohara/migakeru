@@ -132,6 +132,41 @@ class MainActivityScreenTest {
         shot(activity, "onboarding_entry")
     }
 
+    /** Large system font: the heading row's date and progress must stay
+     *  inside the screen (the v0.15.0 header clipped "0/3" at the edge),
+     *  and the progress reads as a sentence, not as dots. */
+    @Test
+    fun todayScreen_headerFitsAtLargeFontScale() {
+        RuntimeEnvironment.setFontScale(2.0f)
+        try {
+            val activity = launch(obDone = true)
+            val root = activity.window.decorView
+            val progress = allViews(root).filterIsInstance<TextView>().firstOrNull {
+                it.contentDescription?.matches(Regex("\\d+件中\\d+件完了")) == true
+            } ?: throw AssertionError("progress has no accessibility description")
+            val right = IntArray(2).also { progress.getLocationOnScreen(it) }[0] + progress.width
+            assertTrue("progress clipped: right=$right of ${root.width}", right <= root.width)
+            val needed = progress.layout.getLineWidth(0) + progress.paddingLeft + progress.paddingRight
+            assertTrue("progress text wider than its view", progress.width >= needed.toInt())
+            val dateView = allViews(root).filterIsInstance<TextView>().first { it.text.contains("月") && it.text.contains("日（") }
+            val dateRight = IntArray(2).also { dateView.getLocationOnScreen(it) }[0] + dateView.width
+            assertTrue("date overlaps progress", dateRight <= IntArray(2).also { progress.getLocationOnScreen(it) }[0] + 1)
+            shot(activity, "today_large_font")
+        } finally {
+            RuntimeEnvironment.setFontScale(1.0f)
+        }
+    }
+
+    @Test
+    fun mirrorScreen_profileButtonMeetsTouchTarget() {
+        val activity = launch(obDone = true)
+        clickTab(activity, "鏡")
+        val btn = allViews(activity.window.decorView).filterIsInstance<Button>()
+            .first { it.text.toString() == "プロフィール" }
+        val min = (48 * activity.resources.displayMetrics.density).toInt()
+        assertTrue("profile button ${btn.height}px < 48dp ($min px)", btn.height >= min)
+    }
+
     @Test
     fun todayScreen_rendersNonBlank() {
         val activity = launch(obDone = true)
