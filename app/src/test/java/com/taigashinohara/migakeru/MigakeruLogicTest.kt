@@ -506,6 +506,68 @@ class MigakeruLogicTest {
         // Same inputs, same pick (the day does not change its mind).
         assertEquals(pick, MigakeruLogic.skyPick(kind, date, emptySet()))
     }
+
+    // ---- v0.15.1: 自動で付く完了（open_goal）は本人の行為に数えない ----
+
+    private val og = MigakeruLogic.OPEN_GOAL_ID
+
+    @Test
+    fun autoCompletionIsRecognisedOnlyForTheStarter() {
+        assertTrue(MigakeruLogic.isAutoCompletion("$og@2026-11-18"))
+        assertFalse(MigakeruLogic.isAutoCompletion("walk@2026-11-18"))
+        assertEquals(setOf("walk@2026-11-18"), MigakeruLogic.ownDone(setOf("$og@2026-11-18", "walk@2026-11-18")))
+    }
+
+    @Test
+    fun starterOnlyDaysDoNotBuildStreakOrTotals() {
+        val done = (0..4).map { "$og@${wed.minusDays(it.toLong())}" }.toSet()
+        assertEquals(0, MigakeruLogic.currentStreak(done, wed))
+        assertEquals(0, MigakeruLogic.achievementCount(done))
+        assertEquals(0, MigakeruLogic.earnedPoints(done))
+        assertEquals(List(14) { 0 }, MigakeruLogic.dailyCounts(done, wed, 14))
+        assertEquals(List(30) { 0 }, MigakeruLogic.cumulativeSeries(done, wed, 30))
+    }
+
+    @Test
+    fun ownCompletionOnTheSameDayStillCountsAsBefore() {
+        val done = setOf("$og@$wed", "walk@$wed", "$og@${wed.minusDays(1)}", "walk@${wed.minusDays(1)}")
+        assertEquals(2, MigakeruLogic.currentStreak(done, wed))
+        assertEquals(2, MigakeruLogic.achievementCount(done))
+        assertEquals(2 * MigakeruLogic.pointsOf("walk"), MigakeruLogic.earnedPoints(done))
+        // A starter-only day in the middle breaks the run (it was not the user's act).
+        val gap = setOf("walk@$wed", "$og@${wed.minusDays(1)}", "walk@${wed.minusDays(2)}")
+        assertEquals(1, MigakeruLogic.currentStreak(gap, wed))
+    }
+
+    @Test
+    fun allDoneIgnoresTheStarterAndNeedsSomethingOfTheirOwn() {
+        assertFalse(MigakeruLogic.isAllDone(listOf(og), setOf(og)))
+        assertFalse(MigakeruLogic.isAllDone(emptyList(), emptySet()))
+        assertFalse(MigakeruLogic.isAllDone(listOf(og, "walk"), setOf(og)))
+        assertTrue(MigakeruLogic.isAllDone(listOf(og, "walk"), setOf(og, "walk")))
+        // The starter manually unchecked does not block an all-done day.
+        assertTrue(MigakeruLogic.isAllDone(listOf(og, "walk"), setOf("walk")))
+        assertTrue(MigakeruLogic.isAllDone(listOf("walk", "stairs"), setOf("walk", "stairs")))
+    }
+
+    @Test
+    fun lastActiveDayIgnoresStarterOpens() {
+        val done = setOf("$og@${wed.minusDays(1)}", "$og@$wed", "walk@${wed.minusDays(6)}")
+        assertEquals(wed.minusDays(6), MigakeruLogic.lastActiveDay(done, wed))
+        assertEquals(null, MigakeruLogic.lastActiveDay(setOf("$og@${wed.minusDays(1)}"), wed))
+    }
+
+    @Test
+    fun returnLineStillAppearsWhenOnlyTheStarterIsDoneToday() {
+        // Caller passes own progress (starter excluded): 0 of 1 own done,
+        // last own completion 5 days ago -> welcomed back, not "進んでる".
+        val last = wed.minusDays(5)
+        val line = MigakeruLogic.buddyLine(14, wed, 0, 1, last, false)
+        assertTrue(line in listOf("おかえり。待ってたよ。", "久しぶり。今日もここからでいい。", "戻ってきてくれて嬉しいよ。"))
+        // A starter-only set has nothing of their own: never "全完了".
+        val only = MigakeruLogic.buddyLine(14, wed, 0, MigakeruLogic.ownIds(listOf(og)).size, last, false)
+        assertTrue(only in listOf("おかえり。待ってたよ。", "久しぶり。今日もここからでいい。", "戻ってきてくれて嬉しいよ。"))
+    }
 }
 
 // v0.1.1: design v0.2 §5.3 pool completeness (mitame must have all 5 items).
