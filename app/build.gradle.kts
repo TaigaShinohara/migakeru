@@ -82,14 +82,18 @@ dependencies {
 tasks.withType<Test>().configureEach {
     jvmArgs("-Djava.net.preferIPv4Stack=true")
     maxHeapSize = "1536m"
-    // Robolectric resolves its android-all runtime at test time; the test
-    // JVM has no usable network here, so point it at the pre-downloaded
-    // jar in .local/robolectric-deps/ (offline mode).
-    systemProperty("robolectric.offline", "true")
-    systemProperty(
-        "robolectric.dependency.dir",
-        rootProject.file(".local/robolectric-deps").absolutePath,
-    )
+    // Robolectric resolves its android-all runtime at test time. In the
+    // author's build VM the test JVM has no usable network, so it uses the
+    // pre-downloaded jars in .local/robolectric-deps/ (offline mode). The
+    // directory can be overridden with ROBOLECTRIC_DEPS_DIR (e.g. in a git
+    // worktree, which has no .local/). Where no such directory exists (CI,
+    // fresh clones) Robolectric downloads from Maven Central as usual.
+    val robolectricDeps = System.getenv("ROBOLECTRIC_DEPS_DIR")?.let { file(it) }
+        ?: rootProject.file(".local/robolectric-deps")
+    if (robolectricDeps.isDirectory) {
+        systemProperty("robolectric.offline", "true")
+        systemProperty("robolectric.dependency.dir", robolectricDeps.absolutePath)
+    }
     // Deterministic screenshots: pin the timezone (the sandbox clock is
     // fixed, so the date line and greeting render identically each run).
     systemProperty("user.timezone", "Asia/Tokyo")

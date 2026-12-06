@@ -16,13 +16,24 @@
 
 ## ビルドと検証
 
-Android SDK 36、JDK 17以上、Gradle 8.14.6で実行します。
+Android SDK 36（`ANDROID_HOME` を設定）、JDK 17以上で実行します。Gradle 8.14.6はリポジトリのラッパーが取得するため、別途インストールは不要です。MacでもLinuxでも同じコマンドです。
 
 ```sh
-gradle testDebugUnitTest assembleDebug lintDebug
+./gradlew :app:testDebugUnitTest   # テスト（CIと同じ）
+./gradlew assembleDebug lintDebug  # 必要に応じて
 ```
 
-画面テストでは、Robolectric用のSDK 28・35のjarを `.local/robolectric-deps/` に配置します。必要なファイルと画像比較の手順は [UI検証](docs/UI_VERIFICATION.md) を参照してください。
+`build.sh` は作者の別VM（ローカルミラーと共有ビルドロック前提のパス）専用です。他の環境では使わず、上の `./gradlew` を使ってください。
+
+プルリクエストと `main` へのpushでは、GitHub Actions（`.github/workflows/test.yml`）が同じテストを実行します。
+
+画面テストでは、Robolectricが実行時にSDK 28・35のランタイムjarを必要とします。ネットワークに接続できる環境では、Maven Centralから自動で取得します。`.local/robolectric-deps/` がある環境（作者のVM）では、そこにあるjarをオフラインで使います。`.local/` がないgit worktreeでjarが見つからずに画面テストが落ちるときは、メインのcheckoutのディレクトリを指定します（コミット不要）。
+
+```sh
+ROBOLECTRIC_DEPS_DIR=/path/to/main-checkout/.local/robolectric-deps ./gradlew :app:testDebugUnitTest
+```
+
+必要なファイルと画像比較の手順は [UI検証](docs/UI_VERIFICATION.md) を参照してください。
 
 `.local/signing.properties` と `.local/migakeru.keystore` がある場合、デバッグAPKにもその署名を使います。ファイルがない場合は通常のデバッグ署名を使います。
 
