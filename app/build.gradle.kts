@@ -98,4 +98,10 @@ tasks.withType<Test>().configureEach {
     val record = System.getenv("ROBORAZZI_RECORD") == "1"
     systemProperty("roborazzi.test.record", record.toString())
     systemProperty("roborazzi.test.verify", (!record).toString())
+    // The goldens and the record switch are test inputs: without them Gradle
+    // treats the task as UP-TO-DATE after a golden is edited or replaced and
+    // the comparison silently never runs.
+    inputs.dir("src/test/screenshots").withPropertyName("goldens")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property("roborazziRecord", record)
 }
