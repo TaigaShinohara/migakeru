@@ -226,10 +226,11 @@ class MainActivity : Activity() {
     // ---------- バック操作 ----------
     // Sub-screens (catalog / guide / profile) step back to their parent,
     // the same destination as their on-screen "‹ …にもどる" button; the
-    // two top screens fall through to the system (leave the app).
+    // mirror tab returns to the first tab (今日), and only 今日 falls
+    // through to the system (leave the app).
     // API 33+: a framework OnBackInvokedCallback, registered only while
-    // a sub-screen is shown so the system's predictive back-to-home
-    // animation stays intact on the top screens. API 26–32 have no such
+    // the current screen has a back target so the system's predictive
+    // back-to-home animation stays intact on 今日. API 26–32 have no such
     // dispatcher and no androidx.activity dependency is worth adding for
     // them, so onBackPressed delegates to the same handler.
     private val backCallback by lazy(LazyThreadSafetyMode.NONE) {
@@ -238,7 +239,7 @@ class MainActivity : Activity() {
     private var backCallbackRegistered = false
 
     private fun handleBack(): Boolean {
-        val parent = if (mainShown) SCREEN_PARENT[currentTab] else null
+        val parent = if (mainShown) BACK_TARGET[currentTab] else null
         if (parent == null) return false
         showScreen(parent)
         return true
@@ -246,7 +247,7 @@ class MainActivity : Activity() {
 
     private fun updateBackCallback() {
         if (Build.VERSION.SDK_INT < 33) return
-        val want = mainShown && currentTab in SCREEN_PARENT
+        val want = mainShown && currentTab in BACK_TARGET
         if (want == backCallbackRegistered) return
         val cb = backCallback ?: return
         if (want) {
@@ -495,6 +496,10 @@ class MainActivity : Activity() {
             val off = openGoalOffDates()
             val day = date.format(dateFmt)
             if (done) off.remove(day) else off.add(day)
+            // Only today's entry is ever read, so older days are dropped
+            // on every write (ISO dates compare correctly as strings).
+            val todayKey = today().format(dateFmt)
+            off.removeAll { it < todayKey }
             editor.putStringSet("open_goal_off", off)
         }
         editor.apply()
@@ -1125,6 +1130,10 @@ class MainActivity : Activity() {
         val SCREEN_PARENT = mapOf(4 to 0, 5 to 4, 6 to 1)
         val VALID_SCREENS = setOf(0, 1) + SCREEN_PARENT.keys
 
+        // Back destinations: the sub-screens' parents, plus 鏡 → 今日 (the
+        // second tab returns to the first; 今日 itself leaves the app).
+        val BACK_TARGET = SCREEN_PARENT + (1 to 0)
+
         fun ownerTabOf(screen: Int): Int =
             generateSequence(screen) { SCREEN_PARENT[it] }.last()
 
@@ -1502,32 +1511,53 @@ class MainActivity : Activity() {
             // immediately. The total already includes today: what he
             // earned this morning is inside the number, not beside it.
             val earnedToday = MigakeruLogic.dayEarned(setIds, completionsOn(today), skyBonusFor(today))
+            // At a large font scale the points column would leave the line
+            // only ~8 characters, forcing mid-phrase breaks, so the points
+            // drop below the line instead of sitting beside it.
+            val largeText = resources.configuration.fontScale >= 1.3f
             val topBar = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+                orientation = if (largeText) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+                gravity = if (largeText) Gravity.NO_GRAVITY else Gravity.CENTER_VERTICAL
                 background = card()
                 setPadding(dp(10), dp(8), dp(14), dp(8))
                 contentDescription = "応援キャラの挨拶：$greeting"
             }
-            topBar.addView(FlameFaceView(this), LinearLayout.LayoutParams(dp(40), dp(40)))
+            val buddyRow = if (largeText) {
+                LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }.also { topBar.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)) }
+            } else topBar
+            buddyRow.addView(FlameFaceView(this), LinearLayout.LayoutParams(dp(40), dp(40)))
             val buddyText = label(greeting, 15f, ink, bold = true)
             // Balanced breaks keep a short tail ("で。") from hanging alone.
             buddyText.breakStrategy = android.text.Layout.BREAK_STRATEGY_BALANCED
-            // Break at phrase boundaries, not mid-phrase ("午後|も…").
+            // Break at phrase boundaries, not mid-phrase ("午後|も…"). The
+            // phrase dictionary only applies to Japanese text, whatever the
+            // device locale is, so the line is tagged as such.
+            buddyText.textLocale = java.util.Locale.JAPANESE
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 buddyText.lineBreakWordStyle = android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE
             }
-            buddyText.setLineSpacing(0f, 1.25f)
+            // CJK fonts already carry generous line height; a fixed small
+            // extra (not a multiplier) keeps a 1.6x font from ballooning.
+            buddyText.setLineSpacing(dp(2).toFloat(), 1f)
             buddyText.setPadding(dp(10), 0, dp(8), 0)
-            topBar.addView(buddyText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            val scoreTexts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            buddyRow.addView(buddyText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val scoreTexts = LinearLayout(this).apply {
+                orientation = if (largeText) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+                gravity = if (largeText) Gravity.END or Gravity.BOTTOM else Gravity.NO_GRAVITY
+            }
             val totalText = label("${scoreTotal() + earnedToday} pt", 20f, ink, bold = true)
             totalText.gravity = Gravity.END
             scoreTexts.addView(totalText)
             val todayPtsText = label("今日 +$earnedToday", 13f, goldText, bold = true)
             todayPtsText.gravity = Gravity.END
+            if (largeText) todayPtsText.setPadding(dp(10), 0, 0, 0)
             scoreTexts.addView(todayPtsText)
-            topBar.addView(scoreTexts)
+            if (largeText) {
+                topBar.addView(scoreTexts, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            } else topBar.addView(scoreTexts)
             page.addView(topBar, fullLp(0))
 
             // The heading stays alone on its line (the title may wrap at a

@@ -431,15 +431,28 @@ class MainActivityScreenTest {
     }
 
     @Test
-    fun back_profileToMirror() {
+    fun back_profileToMirrorToTodayThenLeaves() {
         val activity = launch(obDone = true)
         clickTab(activity, "鏡")
         clickTab(activity, "プロフィール")
         pressBack(activity)
-        assertTrue("profile still shown", texts(activity.window.decorView).none { it.contains("‹ 鏡にもどる") })
+        assertTrue("profile back returns to the mirror", texts(activity.window.decorView).none { it.contains("ヘルスケア連携") })
+        assertTrue("mirror has no today heading", texts(activity.window.decorView).none { it == "マイチャレンジ" })
         assertTrue("profile back must not finish", !activity.isFinishing)
         pressBack(activity)
-        assertTrue("mirror is top: back leaves the app", activity.isFinishing)
+        assertNonBlank(activity, "マイチャレンジ")
+        assertTrue("mirror back returns to today, not out", !activity.isFinishing)
+        pressBack(activity)
+        assertTrue("today is the only exit", activity.isFinishing)
+    }
+
+    @Test
+    fun back_mirrorToToday() {
+        val activity = launch(obDone = true)
+        clickTab(activity, "鏡")
+        pressBack(activity)
+        assertNonBlank(activity, "マイチャレンジ")
+        assertTrue("mirror back must not finish", !activity.isFinishing)
     }
 
     /** API 26–32 path: no dispatcher, onBackPressed does the same. */
