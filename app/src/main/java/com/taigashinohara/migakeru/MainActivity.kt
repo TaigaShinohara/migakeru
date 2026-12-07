@@ -822,6 +822,18 @@ class MainActivity : Activity() {
     private var skyJob: Job? = null
     private var skyError: String? = null
 
+    // v0.16.0: on-device AI for the buddy's line. The engine is lazy
+    // and every failure inside it falls back to the rule-based line;
+    // the today screen never waits on it.
+    private val aiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val aiEngine by lazy { BuddyAiEngine(AiClients.factory(), prefs) }
+    private var buddyAiJob: Job? = null
+    private val buddyAiAttempted = mutableSetOf<String>()
+    // Diagnostics card state (profile screen).
+    private var aiBusy = false
+    private var aiDiagMessage: String? = null
+    private var aiDiagDetail: String? = null
+
     private fun skyEnabled(): Boolean = prefs.getBoolean("sky_enabled", false)
 
     private fun enableSky() {
@@ -1526,13 +1538,21 @@ class MainActivity : Activity() {
             // v0.4.0: hot-blooded buddy at the top-right; bubble on its left.
             // v0.6.0 (U4): the bubble reacts to the day's state; v0.7.0: a
             // slot unlock one all-done day away joins the reactions.
-            val greeting = MigakeruLogic.buddyLine(
+            val ownDone = items.count { it.id != MigakeruLogic.OPEN_GOAL_ID && isDone(it.id, today) }
+            val ownTotal = MigakeruLogic.ownIds(setIds).size
+            val lastActive = lastActiveBefore(today)
+            // v0.16.0: when the on-device AI has already written a line
+            // for this exact state of the day, it speaks; otherwise the
+            // rule-based line shows and the AI is asked in the
+            // background (below, once the points are known).
+            val aiKey = "$today|$ownDone/$ownTotal|${now().hour / 6}"
+            val greeting = aiEngine.cachedLine(aiKey) ?: MigakeruLogic.buddyLine(
                 now().hour,
                 today,
                 // v0.15.1: the auto-completed starter is not progress.
-                items.count { it.id != MigakeruLogic.OPEN_GOAL_ID && isDone(it.id, today) },
-                MigakeruLogic.ownIds(setIds).size,
-                lastActiveBefore(today),
+                ownDone,
+                ownTotal,
+                lastActive,
                 unlockStreak() == MigakeruLogic.UNLOCK_STREAK_DAYS - 1 &&
                     slotCount() < MigakeruLogic.MAX_SLOTS && items.isNotEmpty(),
             )
@@ -1541,6 +1561,40 @@ class MainActivity : Activity() {
             // immediately. The total already includes today: what he
             // earned this morning is inside the number, not beside it.
             val earnedToday = MigakeruLogic.dayEarned(setIds, completionsOn(today), skyBonusFor(today))
+            // v0.16.0: ask the on-device AI for a line in the
+            // background — once per state of the day per process. If
+            // it answers, the bar re-renders with its line; if not,
+            // nothing changes. The screen never waits for it.
+            if (aiEngine.cachedLine(aiKey) == null && buddyAiAttempted.add(aiKey)) {
+                val skySummary = if (skyEnabled()) {
+                    SkyWeather.readCache(prefs)?.takeIf { it.first == today }?.second?.let { sky ->
+                        val kind = when (MigakeruLogic.skyKind(sky)) {
+                            MigakeruLogic.SkyKind.RAIN -> "雨"
+                            MigakeruLogic.SkyKind.HOT -> "暑い"
+                            MigakeruLogic.SkyKind.COLD -> "寒い"
+                            MigakeruLogic.SkyKind.UV -> "日差しが強い"
+                            MigakeruLogic.SkyKind.WINDY -> "風が強い"
+                            MigakeruLogic.SkyKind.CLEAR -> "晴れ"
+                            else -> "穏やか"
+                        }
+                        "$kind・最高${sky.tempMax.toInt()}℃"
+                    }
+                } else null
+                val facts = BuddyFacts(
+                    hour = now().hour,
+                    doneToday = ownDone,
+                    totalToday = ownTotal,
+                    streak = MigakeruLogic.currentStreak(doneSet(), today),
+                    earnedToday = earnedToday,
+                    skySummary = skySummary,
+                    returnedAfterGap = lastActive != null && !lastActive.isAfter(today.minusDays(3)),
+                )
+                buddyAiJob?.cancel()
+                buddyAiJob = aiScope.launch {
+                    val line = runCatching { aiEngine.tryLine(aiKey, facts) }.getOrNull()
+                    if (line != null && currentTab == 0) showScreen(0)
+                }
+            }
             // At a large font scale the points column would leave the line
             // only ~8 characters, forcing mid-phrase breaks, so the points
             // drop below the line instead of sitting beside it.
@@ -2646,6 +2700,85 @@ class MainActivity : Activity() {
         } else {
             page.addView(ghostButton("天気を使う") { enableSky() }, fullLp(8))
         }
+        // v0.16.0: on-device AI diagnostics — the guide's 3-piece
+        // set. This is the ONLY place the model can be downloaded;
+        // the normal flow never starts a download on its own.
+        page.addView(label("端末AI", 17f, white, bold = true), fullLp(24))
+        val aiCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = card()
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+        }
+        aiCard.addView(
+            label(
+                aiDiagMessage
+                    ?: "対応した端末では、相棒のひとことを端末の中のAIが書くことがある。任意で、失敗しても今まで通りの文句が出る。",
+                15f, ink,
+            ),
+        )
+        if (aiBusy) {
+            aiCard.addView(label("確認中…", 13f, subOnGlass), fullLp(8))
+        } else {
+            aiCard.addView(ghostButton("状態を確認") {
+                aiBusy = true
+                showScreen(6)
+                aiScope.launch {
+                    val d = runCatching { aiEngine.diagnose() }.getOrNull()
+                    aiBusy = false
+                    aiDiagMessage = when (d?.status) {
+                        AiStatus.AVAILABLE -> "いま使える状態。相棒のひとことは端末AIが書くことがある。"
+                        AiStatus.NEEDS_DOWNLOAD -> "モデルがまだ端末にない。「モデルを準備」で入れられる（大きいのでWi-Fi推奨）。"
+                        AiStatus.DOWNLOADING -> "モデルをダウンロード中みたい。少し待ってから確認して。"
+                        AiStatus.UNAVAILABLE -> "この端末では端末AIは使えない。今まで通りの文句で大丈夫。"
+                        else -> "状態を確認できなかった。生成だけ試す手もあるので、「生成を試す」を押してみて。"
+                    }
+                    aiDiagDetail = d?.detail?.takeIf { it.isNotEmpty() }
+                    if (currentTab == 1) showScreen(6)
+                }
+            }, fullLp(12))
+            aiCard.addView(ghostButton("モデルを準備") {
+                aiBusy = true
+                aiDiagMessage = "モデルの準備中…"
+                showScreen(6)
+                aiScope.launch {
+                    val ok = runCatching {
+                        aiEngine.prepareModel { progress ->
+                            if (aiDiagMessage != progress) {
+                                aiDiagMessage = progress
+                                if (currentTab == 1) showScreen(6)
+                            }
+                        }
+                    }.getOrDefault(false)
+                    aiBusy = false
+                    aiDiagMessage = if (ok) {
+                        "モデルの準備ができた。次に今日の画面を開いたときから、端末AIのひとことが出ることがある。"
+                    } else {
+                        "モデルの準備ができなかった。電波のいい場所で、もう一度試してみて。"
+                    }
+                    aiDiagDetail = aiEngine.lastErrorDetail.takeIf { it.isNotEmpty() }
+                    if (currentTab == 1) showScreen(6)
+                }
+            }, fullLp(12))
+            aiCard.addView(ghostButton("生成を試す") {
+                aiBusy = true
+                showScreen(6)
+                aiScope.launch {
+                    val sample = runCatching { aiEngine.verifyGeneration() }.getOrNull()
+                    aiBusy = false
+                    aiDiagMessage = if (sample != null) {
+                        "生成できた：「$sample」"
+                    } else {
+                        "生成はできなかった。対応していない端末では、ずっと今まで通りの文句になる。"
+                    }
+                    aiDiagDetail = aiEngine.lastErrorDetail.takeIf { it.isNotEmpty() }
+                    if (currentTab == 1) showScreen(6)
+                }
+            }, fullLp(12))
+        }
+        aiDiagDetail?.let {
+            aiCard.addView(label("詳細：$it", 13f, subOnGlass), fullLp(8))
+        }
+        page.addView(aiCard, fullLp(12))
         page.addView(ghostButton("プライバシーポリシー") {
             startActivity(Intent(this, PermissionsRationaleActivity::class.java))
         }, fullLp(12))

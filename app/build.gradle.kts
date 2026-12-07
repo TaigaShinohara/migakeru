@@ -23,8 +23,8 @@ android {
         applicationId = "com.taigashinohara.migakeru"
         minSdk = 26
         targetSdk = 35
-        versionCode = 28
-        versionName = "0.15.0"
+        versionCode = 29
+        versionName = "0.16.0"
     }
 
     signingConfigs {
@@ -43,7 +43,11 @@ android {
             if (hasPersistentSigning) signingConfig = signingConfigs.getByName("persistent")
         }
         release {
+            // v0.16.0: R8 stays OFF, explicitly — with it on, R8 rewrites
+            // the ML Kit GenAI classes and on-device generation silently
+            // dies on real hardware (proven on アイデアホリホリ).
             isMinifyEnabled = false
+            isShrinkResources = false
             if (hasPersistentSigning) signingConfig = signingConfigs.getByName("persistent")
         }
     }
@@ -68,6 +72,9 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.health.connect:connect-client:1.1.0")
+    // v0.16.0: on-device AI (Gemini Nano via ML Kit GenAI Prompt) for
+    // the buddy's line. Same version proven on personal-color-check.
+    implementation("com.google.mlkit:genai-prompt:1.0.0-beta5")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     testImplementation("junit:junit:4.13.2")
     // Pre-delivery UI verification on the JVM (no emulator in the build VM):
