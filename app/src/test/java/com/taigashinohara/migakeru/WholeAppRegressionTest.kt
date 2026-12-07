@@ -51,6 +51,7 @@ class WholeAppRegressionTest {
     }
 
     private fun launch(read: HealthReadSession? = null): ActivityController<MainActivity> {
+        AiClients.factory = { UnavailableAiClient }
         val controller = Robolectric.buildActivity(MainActivity::class.java)
         controller.get().now = { time }
         if (read != null) controller.get().openHealthSession = { read }

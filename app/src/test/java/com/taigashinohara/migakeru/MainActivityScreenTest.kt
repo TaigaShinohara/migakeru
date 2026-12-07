@@ -73,6 +73,9 @@ class MainActivityScreenTest {
     }
 
     private fun launch(obDone: Boolean, introDone: Boolean = true): MainActivity {
+        // v0.16.0: no on-device AI under Robolectric — the buddy
+        // speaks the rule-based lines, deterministically.
+        AiClients.factory = { UnavailableAiClient }
         seedPrefs(obDone, introDone)
         val controller = Robolectric.buildActivity(MainActivity::class.java)
         controller.get().now = { fixedTime }
@@ -308,13 +311,14 @@ class MainActivityScreenTest {
         assertNonBlank(activity, "セット中")
     }
 
-    /** v0.15.0: personal things live behind the mirror's profile button. */
+    /** v0.15.0: personal things live behind the mirror's profile button.
+     *  v0.16.0: the on-device AI diagnostics card joins them. */
     @Test
     fun profileScreen_rendersNonBlank() {
         val activity = launch(obDone = true)
         clickTab(activity, "鏡")
         clickTab(activity, "プロフィール")
-        assertNonBlank(activity, "プロフィール", "ヘルスケア連携", "プライバシーポリシー")
+        assertNonBlank(activity, "プロフィール", "ヘルスケア連携", "端末AI", "状態を確認", "プライバシーポリシー")
         shot(activity, "profile")
     }
 
