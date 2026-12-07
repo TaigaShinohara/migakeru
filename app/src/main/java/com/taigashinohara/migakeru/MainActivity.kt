@@ -2703,6 +2703,10 @@ class MainActivity : Activity() {
         // v0.16.0: on-device AI diagnostics — the guide's 3-piece
         // set. This is the ONLY place the model can be downloaded;
         // the normal flow never starts a download on its own.
+        // v0.16.1: the async completions below re-render only while
+        // the profile is showing — currentTab holds the SCREEN index
+        // (6 here), not the owning tab. Checking == 1 here froze the
+        // card on 「確認中...」 on real devices.
         page.addView(label("端末AI", 17f, white, bold = true), fullLp(24))
         val aiCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2733,7 +2737,7 @@ class MainActivity : Activity() {
                         else -> "状態を確認できなかった。生成だけ試す手もあるので、「生成を試す」を押してみて。"
                     }
                     aiDiagDetail = d?.detail?.takeIf { it.isNotEmpty() }
-                    if (currentTab == 1) showScreen(6)
+                    if (currentTab == 6) showScreen(6)
                 }
             }, fullLp(12))
             aiCard.addView(ghostButton("モデルを準備") {
@@ -2745,7 +2749,7 @@ class MainActivity : Activity() {
                         aiEngine.prepareModel { progress ->
                             if (aiDiagMessage != progress) {
                                 aiDiagMessage = progress
-                                if (currentTab == 1) showScreen(6)
+                                if (currentTab == 6) showScreen(6)
                             }
                         }
                     }.getOrDefault(false)
@@ -2756,7 +2760,7 @@ class MainActivity : Activity() {
                         "モデルの準備ができなかった。電波のいい場所で、もう一度試してみて。"
                     }
                     aiDiagDetail = aiEngine.lastErrorDetail.takeIf { it.isNotEmpty() }
-                    if (currentTab == 1) showScreen(6)
+                    if (currentTab == 6) showScreen(6)
                 }
             }, fullLp(12))
             aiCard.addView(ghostButton("生成を試す") {
@@ -2771,7 +2775,7 @@ class MainActivity : Activity() {
                         "生成はできなかった。対応していない端末では、ずっと今まで通りの文句になる。"
                     }
                     aiDiagDetail = aiEngine.lastErrorDetail.takeIf { it.isNotEmpty() }
-                    if (currentTab == 1) showScreen(6)
+                    if (currentTab == 6) showScreen(6)
                 }
             }, fullLp(12))
         }
