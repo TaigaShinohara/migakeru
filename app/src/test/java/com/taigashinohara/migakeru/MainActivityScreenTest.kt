@@ -322,6 +322,21 @@ class MainActivityScreenTest {
         shot(activity, "profile")
     }
 
+    /** v0.16.1 regression: the diagnostics result must re-render the
+     *  profile — with the wrong screen check the card froze on
+     *  「確認中...」 forever (found on a real device). The fake client
+     *  reports UNAVAILABLE, so the answer is the "cannot use" line. */
+    @Test
+    fun profileAiDiagnostics_completesAndShowsResult() {
+        val activity = launch(obDone = true)
+        clickTab(activity, "鏡")
+        clickTab(activity, "プロフィール")
+        clickTab(activity, "状態を確認")
+        val found = texts(activity.window.decorView)
+        assertTrue("busy state must clear: $found", found.none { it.contains("確認中") })
+        assertTrue("result must show: $found", found.any { it.contains("この端末では端末AIは使えない") })
+    }
+
     /** v0.13.1: opening the app must land on the doing — the checklist
      *  comes first in the page's reading order, the sky follows it.
      *  v0.15.0: no statistics strip closes the page anymore — the
