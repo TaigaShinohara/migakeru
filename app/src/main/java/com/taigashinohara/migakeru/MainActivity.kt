@@ -531,7 +531,7 @@ class MainActivity : Activity() {
         return doneSet().filter { it.endsWith(suffix) }.map { it.substringBeforeLast('@') }.toSet()
     }
 
-    /** Ever-graduated item ids — the permanent badge record （わたし画面）. */
+    /** Ever-graduated item ids — the permanent badge record （鏡画面）. */
     private fun badges(): Set<String> = prefs.getStringSet("graduated", emptySet()) ?: emptySet()
 
     // ---------- v0.11.0: Health Connect auto-check ----------
@@ -697,6 +697,42 @@ class MainActivity : Activity() {
             runCatching { LocalDate.parse(datePart, dateFmt) to ids }.getOrNull()
         }.toMap()
 
+    /** User-configured schedule overrides (id -> ChallengeSchedule). */
+    private fun challengeSchedules(): Map<String, MigakeruLogic.ChallengeSchedule> =
+        (prefs.getStringSet("ch_schedules", emptySet()) ?: emptySet()).mapNotNull { entry ->
+            val id = entry.substringBefore("=", "")
+            val raw = entry.substringAfter("=", "")
+            if (id.isEmpty()) return@mapNotNull null
+            MigakeruLogic.parseSchedule(raw)?.let { id to it }
+        }.toMap()
+
+    private fun saveChallengeSchedule(id: String, schedule: MigakeruLogic.ChallengeSchedule) {
+        val updated = challengeSchedules().toMutableMap()
+        if (schedule == MigakeruLogic.scheduleOf(id)) updated.remove(id) else updated[id] = schedule
+        prefs.edit().putStringSet(
+            "ch_schedules",
+            updated.map { "${it.key}=${MigakeruLogic.serializeSchedule(it.value)}" }.toSet(),
+        ).apply()
+    }
+
+    private fun showScheduleDialog(item: Item) {
+        val current = MigakeruLogic.scheduleOf(item.id, challengeSchedules())
+        val presets = MigakeruLogic.SCHEDULE_PRESETS
+        val labels = presets.map { it.first }.toTypedArray()
+        val checked = presets.indexOfFirst { it.second == current }.coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("${item.label} の頻度")
+            .setSingleChoiceItems(labels, checked) { dialog, which ->
+                val (label, schedule) = presets[which]
+                saveChallengeSchedule(item.id, schedule)
+                Toast.makeText(this, "『${item.label}』を${label}にしたよ", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+                showScreen(currentTab)
+            }
+            .setNegativeButton("閉じる", null)
+            .show()
+    }
+
     private fun saveChallengeSet(ids: List<String>) {
         val today = today()
         val history = challengeHistory() + (today to ids)
@@ -708,7 +744,7 @@ class MainActivity : Activity() {
                 history.map { "${it.key.format(dateFmt)}:${it.value.joinToString(",")}" }.toSet(),
             )
         // Filling the last free slot ends the unlock celebration.
-        if (ids.size >= slotCount()) editor.putBoolean("ch_unlock_pending", false)
+        if (MigakeruLogic.usedSlots(ids) >= slotCount()) editor.putBoolean("ch_unlock_pending", false)
         editor.apply()
         if (checkNow && hcLinked()) {
             healthSync?.cancel()
@@ -764,13 +800,16 @@ class MainActivity : Activity() {
         var state = MigakeruLogic.UnlockState(
             slotCount(), unlockStreak(), prefs.getBoolean("ch_unlock_pending", false),
         )
+        val allDone = doneSet()
+        val schedules = challengeSchedules()
         var day = cursor.plusDays(1)
         var guard = 0
         while (!day.isAfter(through) && guard < MAX_SETTLEMENT_DAYS) {
             val set = setForDate(day)
             val doneIds = completionsOn(day)
-            score += MigakeruLogic.dayDelta(set, doneIds, skyBonusFor(day))
-            state = MigakeruLogic.applySettledDay(state, MigakeruLogic.isAllDone(set, doneIds))
+            score += MigakeruLogic.dayDelta(set, doneIds, day, allDone, skyBonusFor(day), schedules)
+            val outcome = MigakeruLogic.evaluateSettledDay(set, doneIds, day, allDone, schedules)
+            state = MigakeruLogic.applySettledDay(state, outcome)
             cursor = day
             day = day.plusDays(1)
             guard++
@@ -827,7 +866,7 @@ class MainActivity : Activity() {
     private fun enableSky() {
         AlertDialog.Builder(this)
             .setTitle("今日の空を使いますか？")
-            .setMessage("天気の取得時に、概算位置の緯度・経度と端末のタイムゾーンを Open-Meteo へ送ります。わたし画面でいつでも停止できます。")
+            .setMessage("天気の取得時に、概算位置の緯度・経度と端末のタイムゾーンを Open-Meteo へ送ります。プロフィール画面でいつでも停止できます。")
             .setNegativeButton("やめる", null)
             .setPositiveButton("天気を使う") { _, _ ->
                 if (skyPermissionGranted()) {
@@ -1412,7 +1451,7 @@ class MainActivity : Activity() {
                     15f, paleBlue,
                 ), fullLp(8))
                 page.addView(label(
-                    "セット中は毎日、完了分のポイントを獲得。未完了は1件 −1 pt（アプリを開かなかった日も）。休む日は外せるよ。",
+                    "頻度に合わせて完了するとポイント獲得。未完了は1件 −1 pt（週N回や曜日指定の休養日は減点なし）。",
                     15f, ink,
                 ), fullLp(24))
                 page.addView(primaryButton("完了を試す") { renderObPage(OB_TRIAL) }, fullLp(32))
@@ -1521,7 +1560,14 @@ class MainActivity : Activity() {
         // v0.7.0: the day is no longer served — it is the user's own set.
         val setIds = challengeSet()
         val items = setIds.mapNotNull { MigakeruLogic.itemById(it) }
+        val allDone = doneSet()
+        val schedules = challengeSchedules()
         val doneToday = items.count { isDone(it.id, today) }
+        val ownSetIds = MigakeruLogic.ownIds(setIds)
+        val activeOwnIds = ownSetIds.filter { !MigakeruLogic.isRestDay(it, today, allDone, schedules) }
+        val buddyDone = if (activeOwnIds.isNotEmpty()) activeOwnIds.count { isDone(it, today) }
+            else ownSetIds.count { isDone(it, today) }
+        val buddyTotal = if (activeOwnIds.isNotEmpty()) activeOwnIds.size else ownSetIds.size
         return scrollPage { page ->
             // v0.4.0: hot-blooded buddy at the top-right; bubble on its left.
             // v0.6.0 (U4): the bubble reacts to the day's state; v0.7.0: a
@@ -1530,11 +1576,11 @@ class MainActivity : Activity() {
                 now().hour,
                 today,
                 // v0.15.1: the auto-completed starter is not progress.
-                items.count { it.id != MigakeruLogic.OPEN_GOAL_ID && isDone(it.id, today) },
-                MigakeruLogic.ownIds(setIds).size,
+                buddyDone,
+                buddyTotal,
                 lastActiveBefore(today),
                 unlockStreak() == MigakeruLogic.UNLOCK_STREAK_DAYS - 1 &&
-                    slotCount() < MigakeruLogic.MAX_SLOTS && items.isNotEmpty(),
+                    slotCount() < MigakeruLogic.MAX_SLOTS && ownSetIds.isNotEmpty(),
             )
             // v0.15.0: the header is one slim bar — the buddy's line
             // and the points share it, so the todo starts almost
@@ -1645,6 +1691,9 @@ class MainActivity : Activity() {
 
             items.forEach { item ->
                 val done = isDone(item.id, today)
+                val isStarter = item.id == MigakeruLogic.OPEN_GOAL_ID
+                val schedule = MigakeruLogic.scheduleOf(item.id, schedules)
+                val restDay = MigakeruLogic.isRestDay(item.id, today, allDone, schedules)
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -1679,15 +1728,47 @@ class MainActivity : Activity() {
                 val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                 chipRow.addView(pillarChip(item.pillar))
                 chipRow.addView(label("　${MigakeruLogic.pointsOf(item.id)} pt", 13f, goldText, bold = true))
+                val metaBadges = mutableListOf<Triple<String, Int, Boolean>>()
+                when {
+                    isStarter -> metaBadges += Triple("枠外", subOnGlass, false)
+                    schedule is MigakeruLogic.ChallengeSchedule.Weekly -> {
+                        val wDone = MigakeruLogic.weekCompletions(item.id, allDone, today)
+                        val text = if (wDone >= schedule.timesPerWeek && !done) "今週クリア"
+                            else "週$wDone/${schedule.timesPerWeek}"
+                        metaBadges += Triple(text, if (wDone >= schedule.timesPerWeek) goldText else subOnGlass, false)
+                    }
+                    schedule is MigakeruLogic.ChallengeSchedule.Weekdays -> {
+                        val text = if (restDay && !done) "休養日" else MigakeruLogic.scheduleLabel(schedule)
+                        metaBadges += Triple(text, if (restDay && !done) paleBlue else subOnGlass, false)
+                    }
+                }
                 if (done && isAutoDone(item.id, today)) {
-                    chipRow.addView(label("　⌚ 自動チェック", 13f, subOnGlass))
+                    metaBadges += Triple("⌚ 自動チェック", subOnGlass, false)
                 }
                 // v0.15.0: done must read at a glance, not only by the mark.
                 if (done) {
-                    chipRow.addView(label("　完了", 13f, goldText, bold = true))
+                    metaBadges += Triple("完了", goldText, true)
                 }
                 texts.addView(chipRow)
-                texts.addView(label(item.label, 17f, if (done) subOnGlass else ink, bold = true))
+                if (largeText && metaBadges.isNotEmpty()) {
+                    val metaRow = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        setPadding(0, dp(2), 0, 0)
+                    }
+                    metaBadges.forEachIndexed { idx, (text, color, bold) ->
+                        val prefix = if (idx == 0) "" else "　"
+                        metaRow.addView(label("$prefix$text", 13f, color, bold = bold).apply {
+                            maxLines = 1
+                            setLineSpacing(dp(1).toFloat(), 1f)
+                        })
+                    }
+                    texts.addView(metaRow)
+                } else {
+                    metaBadges.forEach { (text, color, bold) ->
+                        chipRow.addView(label("　$text", 13f, color, bold = bold))
+                    }
+                }
+                texts.addView(label(item.label, 17f, if (done || restDay) subOnGlass else ink, bold = true))
                 row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 pressable(row)
                 row.setOnClickListener {
@@ -2000,15 +2081,19 @@ class MainActivity : Activity() {
     private fun catalogScreen(): ScrollView {
         val setIds = challengeSet()
         val slots = slotCount()
+        val usedSlots = MigakeruLogic.usedSlots(setIds)
+        val hasStarter = MigakeruLogic.OPEN_GOAL_ID in setIds
         return scrollPage { page ->
             page.addView(ghostButton("‹ 今日にもどる") { showScreen(0) })
             page.addView(headingWithIcon("チャレンジ", "ui_sparkle", 0xFFCA28), fullLp(16))
             // v0.15.0: the guide lost its tab; its doorway lives here,
             // where "how do I do this?" actually comes up — while choosing.
             page.addView(ghostButton("やり方図鑑を開く") { showScreen(5) }, fullLp(10))
-            page.addView(label("セット中 ${setIds.size} / 枠 $slots", 17f, white, bold = true), fullLp(8))
+            val slotText = if (hasStarter) "セット中 $usedSlots / 枠 $slots（スターターは枠外）"
+                else "セット中 $usedSlots / 枠 $slots"
+            page.addView(label(slotText, 17f, white, bold = true), fullLp(8))
             page.addView(label(
-                "セット中は毎日、未完了1件 −1 pt。休みたい項目は当日中に外せます。全て外した日は連続達成が途切れます。",
+                "頻度に合わせて完了するとポイント獲得。未完了は1件 −1 pt（週N回や曜日指定の休養日は減点なし）。セット中のカードから頻度を変更できます。",
                 13f, subOnGlass, sentence = true,
             ), fullLp(8))
             // v0.10.0: genre shelves — chips switch the catalog between
@@ -2051,11 +2136,13 @@ class MainActivity : Activity() {
     /** One catalog card: icon medallion + points pill, name, cheer line, action. */
     /** v0.10.0: the 2-column card grid, shared by pillar and genre views. */
     private fun addCardGrid(page: LinearLayout, items: List<Item>, setIds: List<String>, slots: Int) {
+        val schedules = challengeSchedules()
         for (pair in items.chunked(2)) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             pair.forEachIndexed { idx, item ->
                 val inSet = item.id in setIds
-                val cardView = challengeCard(item, inSet, setIds.size < slots) {
+                val canSet = MigakeruLogic.canAddToSet(item.id, setIds, slots)
+                val cardView = challengeCard(item, inSet, canSet, schedules) {
                     if (inSet) {
                         saveChallengeSet(setIds - item.id)
                     } else {
@@ -2132,16 +2219,20 @@ class MainActivity : Activity() {
         item: Item,
         inSet: Boolean,
         canSet: Boolean,
+        schedules: Map<String, MigakeruLogic.ChallengeSchedule>,
         onToggle: () -> Unit,
     ): LinearLayout {
         val rgb = MigakeruLogic.colorOf(item.id)
         val colorInt = Color.rgb((rgb shr 16) and 0xFF, (rgb shr 8) and 0xFF, rgb and 0xFF)
+        val isStarter = item.id == MigakeruLogic.OPEN_GOAL_ID
+        val schedule = MigakeruLogic.scheduleOf(item.id, schedules)
+        val scheduleText = if (isStarter) "枠外・自動" else MigakeruLogic.scheduleLabel(schedule)
         val cardView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = card(inSet)
             if (inSet) (background as GradientDrawable).setStroke(dp(2), gold)
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-            contentDescription = "${item.label}、${MigakeruLogic.pointsOf(item.id)}ポイント" +
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            contentDescription = "${item.label}、${MigakeruLogic.pointsOf(item.id)}ポイント、$scheduleText" +
                 if (inSet) "、セット中" else ""
         }
         val top = LinearLayout(this).apply {
@@ -2150,7 +2241,7 @@ class MainActivity : Activity() {
         }
         top.addView(
             ChallengeIconView(this, item.id, rgb),
-            LinearLayout.LayoutParams(dp(52), dp(52)),
+            LinearLayout.LayoutParams(dp(48), dp(48)),
         )
         top.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         val pill = TextView(this).apply {
@@ -2168,19 +2259,34 @@ class MainActivity : Activity() {
         }
         top.addView(pill)
         cardView.addView(top)
-        // v0.9.0 (real-device report): fixed dp heights clipped the text
-        // mid-glyph on devices with a larger font size — text is sp and
-        // grows, dp heights do not. Minimum heights keep the tidy look
-        // at the standard font size and grow when the text needs room.
-        val name = label(item.label, 17f, ink, bold = true)
-        name.gravity = Gravity.CENTER_VERTICAL
-        name.minimumHeight = dp(58)
-        cardView.addView(name, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))
-        val cheer = label(MigakeruLogic.taglineOf(item.id), 13f, subOnGlass, sentence = true)
-        cheer.minimumHeight = dp(46)
-        cardView.addView(cheer, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))
+        // 2-column card: compact type & fixed 2dp extra line spacing prevent
+        // awkward line breaks and excessive vertical gaps.
+        val name = label(item.label, 15f, ink, bold = true).apply {
+            setLineSpacing(dp(2).toFloat(), 1f)
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(44)
+        }
+        cardView.addView(name, fullLp(6))
+        val cheer = label(MigakeruLogic.taglineOf(item.id), 13f, subOnGlass, sentence = true).apply {
+            setLineSpacing(dp(2).toFloat(), 1f)
+            minimumHeight = dp(38)
+        }
+        cardView.addView(cheer, fullLp(2))
+        if (!inSet || isStarter) {
+            val freq = label(scheduleText, 13f, if (isStarter) goldText else paleBlue).apply {
+                setLineSpacing(dp(1).toFloat(), 1f)
+            }
+            cardView.addView(freq, fullLp(4))
+        }
+        cardView.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
+        if (inSet && !isStarter) {
+            val freqBtn = ghostButton("頻度：$scheduleText") { showScheduleDialog(item) }.apply {
+                textSize = 13f
+            }
+            cardView.addView(freqBtn, fullLp(8))
+        }
         when {
-            inSet -> cardView.addView(lightButton("外す") { onToggle() }, fullLp(8))
+            inSet -> cardView.addView(lightButton("外す") { onToggle() }, fullLp(6))
             canSet -> cardView.addView(lightButton("セットする") { onToggle() }, fullLp(8))
             else -> {
                 val full = label("枠いっぱい", 13f, subOnGlass)
@@ -2250,7 +2356,7 @@ class MainActivity : Activity() {
                 if (meStreak >= 1) "いまの連続：$meStreak 日" else "いまの連続：まだ（今日から）",
                 bold = false,
             )
-            statRow("decide", MigakeruLogic.colorOf("decide"), "チャレンジ枠：${slotCount()}（セット中 ${challengeSet().size}）", bold = false)
+            statRow("decide", MigakeruLogic.colorOf("decide"), "チャレンジ枠：${slotCount()}（セット中 ${MigakeruLogic.usedSlots(challengeSet())}）", bold = false)
             page.addView(stats, fullLp(12))
 
             // K3: week navigation (past weeks stay reachable, future locked).
@@ -2286,6 +2392,8 @@ class MainActivity : Activity() {
             var weekHasPoints = false
             var hasPendingDays = false
             val settled = settledUntil()
+            val allDone = doneSet()
+            val schedules = challengeSchedules()
             var weekCount = 0
             for (off in 0..6) {
                 val d = monday.plusDays(off.toLong())
@@ -2329,7 +2437,7 @@ class MainActivity : Activity() {
                             row.addView(label("　精算待ち", 13f, subOnGlass))
                         } else {
                             val dayPt = if (d == today) MigakeruLogic.dayEarned(set, doneIds, bonus)
-                                else MigakeruLogic.dayDelta(set, doneIds, bonus)
+                                else MigakeruLogic.dayDelta(set, doneIds, d, allDone, bonus, schedules)
                             weekPoints += dayPt
                             weekHasPoints = true
                             row.addView(label("　${signedPt(dayPt)}", 13f, subOnGlass))
@@ -2559,7 +2667,7 @@ class MainActivity : Activity() {
                         item.id in set -> box.addView(
                             label("今日のチャレンジにセット中", 13f, goldText, bold = true), actionLp,
                         )
-                        set.size >= slotCount() -> box.addView(
+                        !MigakeruLogic.canAddToSet(item.id, set, slotCount()) -> box.addView(
                             label("枠がいっぱい。入れ替えは今日の画面から。", 13f, paleBlue, sentence = true), actionLp,
                         )
                         else -> box.addView(lightButton("このチャレンジをセットする") {

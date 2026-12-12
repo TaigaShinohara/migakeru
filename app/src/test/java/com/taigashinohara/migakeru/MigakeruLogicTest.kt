@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.DayOfWeek
 import java.time.LocalDate
 
 class MigakeruLogicTest {
@@ -567,6 +568,92 @@ class MigakeruLogicTest {
         // A starter-only set has nothing of their own: never "全完了".
         val only = MigakeruLogic.buddyLine(14, wed, 0, MigakeruLogic.ownIds(listOf(og)).size, last, false)
         assertTrue(only in listOf("おかえり。待ってたよ。", "久しぶり。今日もここからでいい。", "戻ってきてくれて嬉しいよ。"))
+    }
+
+    // ---- 頻度設定・枠外スターター・ヘルスケア整合性 ----
+
+    @Test
+    fun healthGenreMatchesAutoChallengeIds() {
+        val healthGenre = MigakeruLogic.genreById("health")!!
+        assertEquals(HealthConnectSource.autoChallengeIds, healthGenre.itemIds.toSet())
+    }
+
+    @Test
+    fun starterDoesNotConsumeSlots() {
+        assertEquals(0, MigakeruLogic.usedSlots(listOf(og)))
+        assertEquals(3, MigakeruLogic.usedSlots(listOf(og, "walk", "skin", "breath")))
+        assertTrue(MigakeruLogic.canAddToSet("kintore", listOf(og, "walk", "skin"), 3))
+        assertFalse(MigakeruLogic.canAddToSet("kintore", listOf(og, "walk", "skin", "breath"), 3))
+        assertTrue(MigakeruLogic.canAddToSet(og, listOf("walk", "skin", "breath"), 3))
+    }
+
+    @Test
+    fun scheduleDefaultsAndSerializationRoundTrip() {
+        assertEquals(MigakeruLogic.ChallengeSchedule.Weekly(3), MigakeruLogic.scheduleOf("kintore"))
+        assertEquals(MigakeruLogic.ChallengeSchedule.Weekly(1), MigakeruLogic.scheduleOf("nails"))
+        assertEquals(MigakeruLogic.ChallengeSchedule.Daily, MigakeruLogic.scheduleOf("walk"))
+        val samples = listOf(
+            MigakeruLogic.ChallengeSchedule.Daily,
+            MigakeruLogic.ChallengeSchedule.Weekly(3),
+            MigakeruLogic.ChallengeSchedule.Weekdays(setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY)),
+        )
+        for (s in samples) {
+            assertEquals(s, MigakeruLogic.parseSchedule(MigakeruLogic.serializeSchedule(s)))
+        }
+    }
+
+    @Test
+    fun weeklyScheduleEvaluatesWithoutRestDayPenalty() {
+        val mon = LocalDate.of(2026, 11, 23)
+        val tue = mon.plusDays(1)
+        val sun = mon.plusDays(6)
+        val set = listOf(og, "kintore")
+        val twoDone = setOf("kintore@$mon", "kintore@${mon.plusDays(2)}")
+        // Tue (rest day): 0 miss, 0 delta, REST outcome.
+        assertEquals(0, MigakeruLogic.dayMisses(set, emptySet(), tue, twoDone))
+        assertEquals(0, MigakeruLogic.dayDelta(set, emptySet(), tue, twoDone))
+        assertEquals(MigakeruLogic.DayOutcome.REST, MigakeruLogic.evaluateSettledDay(set, emptySet(), tue, twoDone))
+        // Sun with only 2/3 done: 1 miss, -1 delta, MISSED outcome.
+        assertEquals(1, MigakeruLogic.dayMisses(set, emptySet(), sun, twoDone))
+        assertEquals(-1, MigakeruLogic.dayDelta(set, emptySet(), sun, twoDone))
+        assertEquals(MigakeruLogic.DayOutcome.MISSED, MigakeruLogic.evaluateSettledDay(set, emptySet(), sun, twoDone))
+        // Sun with 3/3 done by Fri: 0 miss, 0 delta, REST outcome.
+        val threeDone = twoDone + "kintore@${mon.plusDays(4)}"
+        assertEquals(0, MigakeruLogic.dayMisses(set, emptySet(), sun, threeDone))
+        assertEquals(0, MigakeruLogic.dayDelta(set, emptySet(), sun, threeDone))
+        assertTrue(MigakeruLogic.isRestDay("kintore", sun, threeDone))
+        assertEquals(MigakeruLogic.DayOutcome.REST, MigakeruLogic.evaluateSettledDay(set, emptySet(), sun, threeDone))
+    }
+
+    @Test
+    fun weekdaysSchedulePenalizesOnlyDueDaysAndPaysVoluntary() {
+        val mon = LocalDate.of(2026, 11, 23)
+        val tue = mon.plusDays(1)
+        val wedDay = mon.plusDays(2)
+        val schedules = mapOf(
+            "kintore" to MigakeruLogic.ChallengeSchedule.Weekdays(
+                setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY),
+            ),
+        )
+        val set = listOf("kintore")
+        assertTrue(MigakeruLogic.isRestDay("kintore", tue, emptySet(), schedules))
+        assertEquals(0, MigakeruLogic.dayDelta(set, emptySet(), tue, emptySet(), schedules = schedules))
+        assertEquals(MigakeruLogic.DayOutcome.REST, MigakeruLogic.evaluateSettledDay(set, emptySet(), tue, emptySet(), schedules))
+        // Voluntary completion on rest day pays points and counts as ALL_DONE.
+        assertEquals(5, MigakeruLogic.dayDelta(set, setOf("kintore"), tue, setOf("kintore@$tue"), schedules = schedules))
+        assertEquals(MigakeruLogic.DayOutcome.ALL_DONE, MigakeruLogic.evaluateSettledDay(set, setOf("kintore"), tue, setOf("kintore@$tue"), schedules))
+        // Missed due day costs -1 and resets streak.
+        assertEquals(-1, MigakeruLogic.dayDelta(set, emptySet(), wedDay, emptySet(), schedules = schedules))
+        assertEquals(MigakeruLogic.DayOutcome.MISSED, MigakeruLogic.evaluateSettledDay(set, emptySet(), wedDay, emptySet(), schedules))
+    }
+
+    @Test
+    fun restOutcomePreservesUnlockStreak() {
+        var s = MigakeruLogic.UnlockState(3, 2, false)
+        s = MigakeruLogic.applySettledDay(s, MigakeruLogic.DayOutcome.REST)
+        assertEquals(MigakeruLogic.UnlockState(3, 2, false), s)
+        s = MigakeruLogic.applySettledDay(s, MigakeruLogic.DayOutcome.ALL_DONE)
+        assertEquals(MigakeruLogic.UnlockState(4, 0, true), s)
     }
 }
 

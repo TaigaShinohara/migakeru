@@ -2,6 +2,7 @@ package com.taigashinohara.migakeru
 
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.temporal.TemporalAdjusters
 
 /** One polish item. [pillar] is one of KARADA / MITAME / KOKORO. */
 data class Item(val id: String, val pillar: String, val label: String) {
@@ -246,11 +247,8 @@ object MigakeruLogic {
         ),
         Genre(
             "health", "ヘルスケアで自動チェックできる系",
-            "歩数・体重・睡眠など、ヘルスケアの記録で測れるもの。わたし画面から連携すると自動チェック",
-            listOf(
-                "walk", "stairs", "weigh", "sleep_prep", "meditation",
-                "kintore", "squat", "pushup", "plank", "radio", "abs",
-            ),
+            "歩数・階数・体重・筋トレ・睡眠・瞑想の6項目。プロフィールから連携すると自動チェック",
+            listOf("walk", "stairs", "weigh", "sleep_prep", "meditation", "kintore"),
         ),
         Genre(
             "groom", "みためを整える系", "身だしなみと清潔感を上げるもの",
@@ -483,12 +481,168 @@ object MigakeruLogic {
         return pool[date.dayOfYear % pool.size]
     }
 
+    // ---- 頻度設定（毎日 / 週N回 / 曜日指定）と枠外スターター ----
+
+    sealed class ChallengeSchedule {
+        object Daily : ChallengeSchedule()
+        data class Weekly(val timesPerWeek: Int) : ChallengeSchedule()
+        data class Weekdays(val days: Set<DayOfWeek>) : ChallengeSchedule()
+    }
+
+    /** デフォルト頻度：筋トレは週3回、爪・眉・靴・服のしわは週1回、その他は毎日。 */
+    val DEFAULT_SCHEDULES: Map<String, ChallengeSchedule> = mapOf(
+        "kintore" to ChallengeSchedule.Weekly(3),
+        "nails" to ChallengeSchedule.Weekly(1),
+        "brow" to ChallengeSchedule.Weekly(1),
+        "shoes" to ChallengeSchedule.Weekly(1),
+        "iron" to ChallengeSchedule.Weekly(1),
+    )
+
+    val SCHEDULE_PRESETS: List<Pair<String, ChallengeSchedule>> = listOf(
+        "毎日" to ChallengeSchedule.Daily,
+        "週1回" to ChallengeSchedule.Weekly(1),
+        "週2回" to ChallengeSchedule.Weekly(2),
+        "週3回" to ChallengeSchedule.Weekly(3),
+        "月・水・金" to ChallengeSchedule.Weekdays(setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY)),
+        "火・木・土" to ChallengeSchedule.Weekdays(setOf(DayOfWeek.TUESDAY, DayOfWeek.THURSDAY, DayOfWeek.SATURDAY)),
+        "土・日" to ChallengeSchedule.Weekdays(setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY)),
+    )
+
+    fun scheduleOf(
+        id: String,
+        overrides: Map<String, ChallengeSchedule> = emptyMap(),
+    ): ChallengeSchedule {
+        if (id == OPEN_GOAL_ID) return ChallengeSchedule.Daily
+        return overrides[id] ?: DEFAULT_SCHEDULES[id] ?: ChallengeSchedule.Daily
+    }
+
+    fun scheduleLabel(schedule: ChallengeSchedule): String = when (schedule) {
+        ChallengeSchedule.Daily -> "毎日"
+        is ChallengeSchedule.Weekly -> "週${schedule.timesPerWeek}回"
+        is ChallengeSchedule.Weekdays ->
+            schedule.days.sortedBy { it.value }
+                .joinToString("・") { "月火水木金土日"[it.value - 1].toString() }
+    }
+
+    fun serializeSchedule(schedule: ChallengeSchedule): String = when (schedule) {
+        ChallengeSchedule.Daily -> "daily"
+        is ChallengeSchedule.Weekly -> "weekly:${schedule.timesPerWeek.coerceIn(1, 6)}"
+        is ChallengeSchedule.Weekdays ->
+            "weekdays:${schedule.days.sortedBy { it.value }.joinToString(",") { it.value.toString() }}"
+    }
+
+    fun parseSchedule(raw: String?): ChallengeSchedule? {
+        if (raw.isNullOrBlank()) return null
+        if (raw == "daily") return ChallengeSchedule.Daily
+        if (raw.startsWith("weekly:")) {
+            val n = raw.substringAfter("weekly:").toIntOrNull() ?: return null
+            return ChallengeSchedule.Weekly(n.coerceIn(1, 6))
+        }
+        if (raw.startsWith("weekdays:")) {
+            val days = raw.substringAfter("weekdays:").split(",")
+                .mapNotNull { it.toIntOrNull()?.takeIf { v -> v in 1..7 }?.let(DayOfWeek::of) }
+                .toSet()
+            if (days.isNotEmpty()) return ChallengeSchedule.Weekdays(days)
+        }
+        return null
+    }
+
+    /** open_goal は枠外（スターター）。枠を消費するのは本人のチャレンジのみ。 */
+    fun usedSlots(setIds: Collection<String>): Int = ownIds(setIds).size
+
+    fun canAddToSet(id: String, setIds: Collection<String>, slots: Int): Boolean =
+        id !in setIds && (id == OPEN_GOAL_ID || usedSlots(setIds) < slots)
+
+    /** [date] が属する週（月〜日）のうち [date] までの完了回数。 */
+    fun weekCompletions(id: String, done: Set<String>, date: LocalDate): Int {
+        val monday = date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        var count = 0
+        var d = monday
+        while (!d.isAfter(date)) {
+            if ("$id@$d" in done) count++
+            d = d.plusDays(1)
+        }
+        return count
+    }
+
+    /** [date] が属する週（月〜日）のうち [date] より前の完了回数。 */
+    fun weekCompletionsBefore(id: String, done: Set<String>, date: LocalDate): Int {
+        val monday = date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        var count = 0
+        var d = monday
+        while (d.isBefore(date)) {
+            if ("$id@$d" in done) count++
+            d = d.plusDays(1)
+        }
+        return count
+    }
+
+    /** その日に必ず完了すべき対象か（毎日、または曜日指定の該当曜日）。 */
+    fun isDueOn(
+        id: String,
+        date: LocalDate,
+        schedules: Map<String, ChallengeSchedule> = emptyMap(),
+    ): Boolean {
+        if (id == OPEN_GOAL_ID) return false
+        return when (val s = scheduleOf(id, schedules)) {
+            ChallengeSchedule.Daily -> true
+            is ChallengeSchedule.Weekdays -> date.dayOfWeek in s.days
+            is ChallengeSchedule.Weekly -> false
+        }
+    }
+
+    /** 休養日（曜日指定の非対象日、または週N回で前日までに今週目標を達成済み）。 */
+    fun isRestDay(
+        id: String,
+        date: LocalDate,
+        done: Set<String>,
+        schedules: Map<String, ChallengeSchedule> = emptyMap(),
+    ): Boolean {
+        if (id == OPEN_GOAL_ID) return false
+        return when (val s = scheduleOf(id, schedules)) {
+            ChallengeSchedule.Daily -> false
+            is ChallengeSchedule.Weekdays -> date.dayOfWeek !in s.days
+            is ChallengeSchedule.Weekly -> weekCompletionsBefore(id, done, date) >= s.timesPerWeek
+        }
+    }
+
     /**
-     * The day's settlement delta: done = +points, missed = a flat −1 each,
-     * whatever the challenge (user's rule).
+     * 頻度を考慮した未完了ペナルティ件数。
+     * - open_goal（枠外スターター）は減点なし
+     * - 毎日：未完了なら1
+     * - 曜日指定：対象曜日のみ未完了で1（休養日は0）
+     * - 週N回：日曜精算時に週内完了数がN未満なら1（月〜土は0）
+     */
+    fun dayMisses(
+        setIds: List<String>,
+        doneIds: Set<String>,
+        date: LocalDate,
+        allDone: Set<String>,
+        schedules: Map<String, ChallengeSchedule> = emptyMap(),
+    ): Int = ownIds(setIds).count { id ->
+        when (val s = scheduleOf(id, schedules)) {
+            ChallengeSchedule.Daily -> id !in doneIds
+            is ChallengeSchedule.Weekdays -> date.dayOfWeek in s.days && id !in doneIds
+            is ChallengeSchedule.Weekly ->
+                date.dayOfWeek == DayOfWeek.SUNDAY && weekCompletions(id, allDone, date) < s.timesPerWeek
+        }
+    }
+
+    /**
+     * The day's settlement delta (legacy daily-only overload kept for compatibility).
      */
     fun dayDelta(setIds: List<String>, doneIds: Set<String>, bonusId: String? = null): Int =
         dayEarned(setIds, doneIds, bonusId) - setIds.count { it !in doneIds }
+
+    /** Schedule-aware settlement delta: done = +points, schedule miss = −1 each. */
+    fun dayDelta(
+        setIds: List<String>,
+        doneIds: Set<String>,
+        date: LocalDate,
+        allDone: Set<String>,
+        bonusId: String? = null,
+        schedules: Map<String, ChallengeSchedule> = emptyMap(),
+    ): Int = dayEarned(setIds, doneIds, bonusId) - dayMisses(setIds, doneIds, date, allDone, schedules)
 
     const val INITIAL_SLOTS = 3
     const val MAX_SLOTS = 6
@@ -498,6 +652,29 @@ object MigakeruLogic {
 
     /** Slot-unlock state, advanced once per settled day. */
     data class UnlockState(val slots: Int, val streak: Int, val pendingUnlock: Boolean)
+
+    enum class DayOutcome { ALL_DONE, REST, MISSED }
+
+    /**
+     * 精算日の評価：
+     * - 自分のチャレンジが空、または頻度上の未達あり → MISSED（連続リセット）
+     * - 対象項目あり（かつ全完了）または休養日に自主完了あり → ALL_DONE（連続+1）
+     * - 休養日で未達なし・完了なし → REST（連続を維持、リセットしない）
+     */
+    fun evaluateSettledDay(
+        setIds: List<String>,
+        doneIds: Set<String>,
+        date: LocalDate,
+        allDone: Set<String>,
+        schedules: Map<String, ChallengeSchedule> = emptyMap(),
+    ): DayOutcome {
+        val own = ownIds(setIds)
+        if (own.isEmpty()) return DayOutcome.MISSED
+        if (dayMisses(own, doneIds, date, allDone, schedules) > 0) return DayOutcome.MISSED
+        val hasDue = own.any { isDueOn(it, date, schedules) }
+        val didAnyOwn = own.any { it in doneIds }
+        return if (hasDue || didAnyOwn) DayOutcome.ALL_DONE else DayOutcome.REST
+    }
 
     /**
      * Advance the unlock state by one settled day. An all-done day grows
@@ -513,6 +690,12 @@ object MigakeruLogic {
             streak >= UNLOCK_STREAK_DAYS -> state.copy(streak = 0)
             else -> state.copy(streak = streak)
         }
+    }
+
+    fun applySettledDay(state: UnlockState, outcome: DayOutcome): UnlockState = when (outcome) {
+        DayOutcome.ALL_DONE -> applySettledDay(state, true)
+        DayOutcome.REST -> state
+        DayOutcome.MISSED -> applySettledDay(state, false)
     }
 
     /** Next locked reserve of a pillar (the graduation reward), if any. */

@@ -90,9 +90,8 @@ class WholeAppRegressionTest {
         val activity = launch().get()
         assertTrue(activity.shows("鏡の自分に"))
         activity.click("スキップ")
-        // v0.14.2: even a skipped onboarding starts with the starter
-        // challenge in the set (opens = done).
-        assertTrue(activity.shows("セット中 1"))
+        // Starter challenge is slot-free (枠外), so 0 of 3 slots are used.
+        assertTrue(activity.shows("セット中 0 / 枠 3"))
         activity.click("今日")
         assertTrue(activity.shows("マイチャレンジ"))
     }
@@ -277,8 +276,8 @@ class WholeAppRegressionTest {
         activity.click("完了を試す")
         activity.click("次へ")
         activity.click("始める")
-        // v0.14.2: the initial set is the starter challenge + the trial.
-        assertTrue(activity.shows("セット中 2"))
+        // Starter challenge is slot-free (枠外), so only the trial uses 1 slot.
+        assertTrue(activity.shows("セット中 1 / 枠 3"))
         assertEquals(
             setOf(MigakeruLogic.OPEN_GOAL_ID, record.substringBefore('@')),
             prefs.getStringSet("ch_set", emptySet()),
@@ -383,5 +382,18 @@ class WholeAppRegressionTest {
         assertNull(SkyWeather.parseResponse(response, date.plusDays(1)))
         assertNotNull(SkyWeather.parseResponse(response, date.minusDays(1)))
         assertTrue(SkyWeather.url(1.0, 2.0, ZoneId.of("America/Los_Angeles")).contains("timezone=America%2FLos_Angeles"))
+    }
+
+    @Test
+    fun weeklyWorkoutRestDayDoesNotPenalizeOrBreakStreak() {
+        // Thursday 2026-11-26: settles Mon (done), Tue (rest), Wed (done).
+        time = ZonedDateTime.of(2026, 11, 26, 14, 0, 0, 0, ZoneId.of("Asia/Tokyo"))
+        val mon = LocalDate.of(2026, 11, 23)
+        val wed = LocalDate.of(2026, 11, 25)
+        setUp(start = mon, challenge = "kintore")
+        prefs.edit().putStringSet("done", setOf("kintore@$mon", "kintore@$wed")).apply()
+        launch()
+        assertEquals(MigakeruLogic.pointsOf("kintore") * 2, prefs.getInt("score_total", -1))
+        assertEquals(2, prefs.getInt("ch_streak", -1))
     }
 }
