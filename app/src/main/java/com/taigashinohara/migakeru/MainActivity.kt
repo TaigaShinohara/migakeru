@@ -125,6 +125,7 @@ class MainActivity : Activity() {
     private var weekOffset = 0
     private var openGuide = -1
     private var pendingCatalog = false
+    private var celebrateAllDone = false
 
     // v0.11.0: Health Connect auto-check plumbing.
     private val hcScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -1983,11 +1984,17 @@ class MainActivity : Activity() {
                     }
                 }
                 texts.addView(label(item.label, 17f, if (done || restDay) subOnGlass else ink, bold = true))
+                if (isStarter) {
+                    texts.addView(label("目標：${userGoal()}", 13f, goldText).apply {
+                        setLineSpacing(dp(1).toFloat(), 1f)
+                    })
+                }
                 row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 pressable(row)
                 row.setOnClickListener {
                     if (!isCurrentDate(today)) return@setOnClickListener
                     val wasDone = isDone(item.id, today)
+                    val wasAllOwnDone = activeOwnIds.isNotEmpty() && activeOwnIds.all { isDone(it, today) }
                     setDone(item.id, today, !wasDone)
                     if (wasDone) {
                         Toast.makeText(this, "「${item.label}」の完了を取り消したよ", Toast.LENGTH_SHORT).show()
@@ -1997,7 +2004,11 @@ class MainActivity : Activity() {
                         // a reaction on the re-render; clearing the whole
                         // set gets its own small celebration.
                         haptic(row, true)
-                        if (items.isNotEmpty() && items.all { isDone(it.id, today) }) {
+                        val nowAllOwnDone = activeOwnIds.isNotEmpty() && activeOwnIds.all { isDone(it, today) }
+                        if (nowAllOwnDone && !wasAllOwnDone) {
+                            celebrateAllDone = true
+                            Toast.makeText(this, "全完了！今日の自分をしっかり磨いたね", Toast.LENGTH_SHORT).show()
+                        } else if (items.isNotEmpty() && items.all { isDone(it.id, today) }) {
                             Toast.makeText(this, "全部できたよ", Toast.LENGTH_SHORT).show()
                         }
                     }
@@ -2062,6 +2073,36 @@ class MainActivity : Activity() {
                     showScreen(0)
                 }
                 page.addView(row, fullLp(16))
+            }
+
+            val allActiveDone = activeOwnIds.isNotEmpty() && activeOwnIds.all { isDone(it, today) }
+            if (allActiveDone) {
+                val banner = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = card(done = true)
+                    (background as GradientDrawable).setStroke(dp(2), gold)
+                    setPadding(dp(16), dp(14), dp(16), dp(14))
+                }
+                banner.addView(
+                    ChallengeIconView(this, "ui_sparkle", 0xFFD54F),
+                    LinearLayout.LayoutParams(dp(36), dp(36)),
+                )
+                val bannerTexts = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), 0, 0, 0)
+                }
+                bannerTexts.addView(label("今日のマイチャレンジ全完了！", 15f, goldText, bold = true))
+                bannerTexts.addView(label("この積み重ねが、鏡の自分を変えていく。", 13f, subOnGlass, sentence = true))
+                banner.addView(bannerTexts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                page.addView(banner, fullLp(16))
+                if (celebrateAllDone) {
+                    celebrateAllDone = false
+                    banner.post {
+                        bounce(topBar)
+                        bounce(banner)
+                    }
+                }
             }
 
             // v0.7.0: a freshly unlocked slot is celebrated here, with the
@@ -2576,12 +2617,16 @@ class MainActivity : Activity() {
             val customs = customChallenges()
             val mirrorEarned = MigakeruLogic.dayEarned(challengeSet(), completionsOn(today), skyBonusFor(today), customs)
             statRow("ui_coin", 0xFFC107, "ポイント：${scoreTotal() + mirrorEarned} pt（今日 +$mirrorEarned）", bold = true)
-            val meStreak = MigakeruLogic.currentStreak(doneSet(), today)
-            statRow(
-                "stairs", MigakeruLogic.colorOf("stairs"),
-                if (meStreak >= 1) "いまの連続：$meStreak 日" else "いまの連続：まだ（今日から）",
-                bold = false,
-            )
+            val doneAll = doneSet()
+            val meStreak = MigakeruLogic.currentStreak(doneAll, today)
+            val bestStreak = MigakeruLogic.longestStreak(doneAll)
+            val streakLabel = when {
+                meStreak >= 1 && bestStreak > meStreak -> "いまの連続：$meStreak 日（自己ベスト：$bestStreak 日）"
+                meStreak >= 1 -> "いまの連続：$meStreak 日（自己ベスト更新中）"
+                bestStreak >= 1 -> "いまの連続：まだ（自己ベスト：$bestStreak 日）"
+                else -> "いまの連続：まだ（今日から）"
+            }
+            statRow("stairs", MigakeruLogic.colorOf("stairs"), streakLabel, bold = false)
             statRow("decide", MigakeruLogic.colorOf("decide"), "チャレンジ枠：${slotCount()}（セット中 ${MigakeruLogic.usedSlots(challengeSet())}）", bold = false)
             page.addView(stats, fullLp(12))
 
@@ -2764,6 +2809,8 @@ class MainActivity : Activity() {
                 }, fullLp(12))
             }
 
+            page.addView(pillarBalanceCard(doneAll, customs), fullLp(20))
+
             // v0.15.0: graduated habits moved here from the old
             // わたし screen — they are accumulation too.
             val grad = badges()
@@ -2922,6 +2969,136 @@ class MainActivity : Activity() {
      * wipe). Reached from the 鏡's profile button; statistics stayed
      * on the 鏡 itself.
      */
+    private fun pillarBalanceCard(
+        doneAll: Set<String>,
+        customs: List<MigakeruLogic.CustomChallenge>,
+    ): View {
+        val stats = MigakeruLogic.pillarBreakdown(doneAll, customs)
+        val total = stats.sumOf { it.count }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = card()
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        box.addView(label("3柱バランス", 17f, ink, bold = true))
+        for (stat in stats) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(10), 0, 0)
+            }
+            val head = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            head.addView(label(stat.pillar, 13f, ink, bold = true))
+            head.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+            val pct = if (total > 0) Math.round(stat.ratio * 100f) else 0
+            head.addView(label("${stat.count} 回（$pct%）", 13f, subOnGlass))
+            row.addView(head)
+
+            val track = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = GradientDrawable().apply {
+                    setColor(Color.argb(40, 255, 255, 255))
+                    cornerRadius = dp(4).toFloat()
+                }
+            }
+            val fillWeight = stat.ratio.coerceIn(0f, 1f)
+            val barColor = when (stat.pillar) {
+                Item.KARADA -> Color.rgb(0xFF, 0x70, 0x43)
+                Item.MITAME -> Color.rgb(0xEC, 0x40, 0x7A)
+                else -> Color.rgb(0x26, 0xC6, 0xDA)
+            }
+            if (fillWeight > 0f) {
+                val fill = View(this).apply {
+                    background = GradientDrawable().apply {
+                        setColor(barColor)
+                        cornerRadius = dp(4).toFloat()
+                    }
+                }
+                track.addView(fill, LinearLayout.LayoutParams(0, dp(8), fillWeight))
+            }
+            if (fillWeight < 1f) {
+                track.addView(View(this), LinearLayout.LayoutParams(0, dp(8), 1f - fillWeight))
+            }
+            val trackLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(8)).apply {
+                topMargin = dp(4)
+            }
+            row.addView(track, trackLp)
+            box.addView(row)
+        }
+        box.addView(
+            label(MigakeruLogic.pillarBalanceHint(stats), 13f, paleBlue, sentence = true),
+            fullLp(10),
+        )
+        return box
+    }
+
+    internal fun userGoal(): String {
+        val saved = MigakeruLogic.sanitizeUserGoal(prefs.getString("user_goal", "").orEmpty())
+        return saved.ifEmpty { MigakeruLogic.DEFAULT_USER_GOAL }
+    }
+
+    internal fun saveUserGoal(rawGoal: String, focus: String?) {
+        val clean = MigakeruLogic.sanitizeUserGoal(rawGoal)
+        val editor = prefs.edit()
+        if (clean.isEmpty() || clean == MigakeruLogic.DEFAULT_USER_GOAL) {
+            editor.remove("user_goal")
+        } else {
+            editor.putString("user_goal", clean)
+        }
+        editor.putString("ob_focus", focus.orEmpty())
+        editor.apply()
+    }
+
+    private fun showEditGoalDialog() {
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        val goalInput = EditText(this).apply {
+            hint = MigakeruLogic.DEFAULT_USER_GOAL
+            setText(prefs.getString("user_goal", "").orEmpty())
+            setSingleLine(true)
+        }
+        form.addView(goalInput)
+
+        val focusHeader = TextView(this).apply {
+            text = "いまの重心（カタログの上位に並びます）"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, dp(12), 0, dp(4))
+        }
+        form.addView(focusHeader)
+        val currentFocus = prefs.getString("ob_focus", null)?.takeIf { it.isNotEmpty() }
+        val options = listOf(null to "指定なし", Item.KARADA to Item.KARADA, Item.MITAME to Item.MITAME, Item.KOKORO to Item.KOKORO)
+        val group = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
+        options.forEach { (value, labelText) ->
+            val rb = RadioButton(this).apply {
+                id = View.generateViewId()
+                text = labelText
+                tag = value
+                isChecked = value == currentFocus
+            }
+            group.addView(rb)
+        }
+        form.addView(group)
+
+        AlertDialog.Builder(this)
+            .setTitle("目標と重心を編集")
+            .setView(form)
+            .setNegativeButton("やめる", null)
+            .setPositiveButton("保存する") { _, _ ->
+                val chosenFocus = (0 until group.childCount)
+                    .map { group.getChildAt(it) as RadioButton }
+                    .firstOrNull { it.isChecked }?.tag as? String
+                saveUserGoal(goalInput.text?.toString().orEmpty(), chosenFocus)
+                Toast.makeText(this, "目標を保存したよ", Toast.LENGTH_SHORT).show()
+                showScreen(6)
+            }
+            .show()
+    }
+
     private fun profileScreen(): ScrollView = scrollPage { page ->
         page.addView(ghostButton("‹ 鏡にもどる") { showScreen(1) })
         page.addView(headingWithIcon("プロフィール", "posture", 0xEC407A), fullLp(16))
@@ -2932,11 +3109,12 @@ class MainActivity : Activity() {
             background = card()
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
-        goalCard.addView(label("自分のこと、昨日より少し好きになる", 15f, ink, bold = true))
+        goalCard.addView(label(userGoal(), 15f, ink, bold = true, sentence = true))
         val focus = prefs.getString("ob_focus", null)?.takeIf { it.isNotEmpty() }
         if (focus != null) {
             goalCard.addView(label("重心は「$focus」。", 13f, subOnGlass), fullLp(6))
         }
+        goalCard.addView(ghostButton("目標・重心を編集する") { showEditGoalDialog() }, fullLp(10))
         page.addView(goalCard, fullLp(8))
 
         // v0.11.0: Health Connect linkage (read-only auto-check).

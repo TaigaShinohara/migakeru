@@ -427,6 +427,72 @@ object MigakeruLogic {
         return streak
     }
 
+    /** 過去の記録を通じた自己ベスト連続日数（本人の完了のみ）。 */
+    fun longestStreak(done: Set<String>): Int {
+        val sorted = ownDone(done).mapNotNull { doneDate(it) }.toSortedSet()
+        if (sorted.isEmpty()) return 0
+        var best = 1
+        var current = 1
+        var prev: LocalDate? = null
+        for (d in sorted) {
+            if (prev != null) {
+                current = if (prev.plusDays(1) == d) current + 1 else 1
+                if (current > best) best = current
+            }
+            prev = d
+        }
+        return best
+    }
+
+    data class PillarStat(val pillar: String, val count: Int, val ratio: Float)
+
+    /** 3柱（からだ・みため・こころ）ごとの累計完了回数と比率。 */
+    fun pillarBreakdown(
+        done: Set<String>,
+        customs: List<CustomChallenge> = emptyList(),
+    ): List<PillarStat> {
+        val counts = mutableMapOf(
+            Item.KARADA to 0,
+            Item.MITAME to 0,
+            Item.KOKORO to 0,
+        )
+        for (entry in ownDone(done)) {
+            if (doneDate(entry) == null) continue
+            val id = entry.substringBeforeLast('@')
+            val item = itemById(id, customs) ?: continue
+            if (item.pillar in counts) {
+                counts[item.pillar] = (counts[item.pillar] ?: 0) + 1
+            }
+        }
+        val total = counts.values.sum()
+        return listOf(Item.KARADA, Item.MITAME, Item.KOKORO).map { p ->
+            val c = counts[p] ?: 0
+            PillarStat(p, c, if (total > 0) c.toFloat() / total.toFloat() else 0f)
+        }
+    }
+
+    /** 3柱バランスに応じたひと言コメント。 */
+    fun pillarBalanceHint(stats: List<PillarStat>): String {
+        val total = stats.sumOf { it.count }
+        if (total == 0) return "完了が増えると、3つの柱のバランスが見えてくる。"
+        val empty = stats.firstOrNull { it.count == 0 }
+        if (empty != null && total >= 3) {
+            return "「${empty.pillar}」も1つ足すと、全体の印象がさらに整うよ。"
+        }
+        val min = stats.minByOrNull { it.count }
+        val max = stats.maxByOrNull { it.count }
+        if (min != null && max != null && max.count - min.count <= 2 && min.count > 0) {
+            return "3つの柱がバランスよく積み上がってる。"
+        }
+        return "いまは「${max?.pillar ?: Item.KARADA}」が中心。自分のペースで広げていこう。"
+    }
+
+    const val DEFAULT_USER_GOAL = "自分のこと、昨日より少し好きになる"
+    const val USER_GOAL_MAX_LENGTH = 40
+
+    fun sanitizeUserGoal(raw: String): String =
+        raw.replace("\r", "").replace("\n", " ").trim().take(USER_GOAL_MAX_LENGTH)
+
     /** Points earned from completions alone (settlement misses are not
      *  subtracted — this is the pride number, not the balance). */
     fun earnedPoints(done: Set<String>, customs: List<CustomChallenge> = emptyList()): Int =

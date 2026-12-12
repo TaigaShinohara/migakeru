@@ -441,4 +441,30 @@ class WholeAppRegressionTest {
         activity.disableReminder()
         assertTrue(!ReminderScheduler.isEnabled(prefs))
     }
+
+    @Test
+    fun userGoalCanBeEditedAndShownOnStarterRow() {
+        setUp(challenge = MigakeruLogic.OPEN_GOAL_ID)
+        val activity = launch().get()
+        assertEquals(MigakeruLogic.DEFAULT_USER_GOAL, activity.userGoal())
+
+        activity.saveUserGoal("夏までに姿勢と肌を整える", Item.MITAME)
+        assertEquals("夏までに姿勢と肌を整える", activity.userGoal())
+        assertEquals(Item.MITAME, prefs.getString("ob_focus", ""))
+
+        val refreshed = launch().get()
+        assertTrue(refreshed.shows("目標：夏までに姿勢と肌を整える"))
+    }
+
+    @Test
+    fun allActiveDoneBannerAndMirrorPillarBalanceRender() {
+        setUp(challenge = "skin")
+        prefs.edit().putStringSet("done", setOf("skin@$date", "walk@${date.minusDays(1)}")).apply()
+        val activity = launch().get()
+        assertTrue(activity.shows("今日のマイチャレンジ全完了！"))
+
+        activity.click("鏡")
+        assertTrue(activity.shows("3柱バランス"))
+        assertTrue(activity.shows("自己ベスト更新中"))
+    }
 }

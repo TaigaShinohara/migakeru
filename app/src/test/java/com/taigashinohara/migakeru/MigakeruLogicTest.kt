@@ -703,6 +703,45 @@ class MigakeruLogicTest {
         assertEquals(0, MigakeruLogic.pendingReminderCount(set, setOf("skin"), tue, setOf("skin@$tue"), schedules))
         assertNull(MigakeruLogic.reminderMessage(0))
     }
+
+    @Test
+    fun longestStreakTracksHistoricalBestIgnoringStarter() {
+        val d1 = LocalDate.of(2026, 11, 1)
+        val done = setOf(
+            "walk@$d1",
+            "walk@${d1.plusDays(1)}",
+            "walk@${d1.plusDays(2)}",
+            "walk@${d1.plusDays(3)}", // 4-day historical best
+            "${MigakeruLogic.OPEN_GOAL_ID}@${d1.plusDays(4)}", // starter must not extend streak
+            "skin@${d1.plusDays(10)}",
+            "skin@${d1.plusDays(11)}", // 2-day recent streak
+        )
+        assertEquals(4, MigakeruLogic.longestStreak(done))
+        assertEquals(0, MigakeruLogic.longestStreak(setOf("${MigakeruLogic.OPEN_GOAL_ID}@$d1")))
+    }
+
+    @Test
+    fun pillarBreakdownCountsBuiltInAndCustomAndGeneratesHint() {
+        val custom = MigakeruLogic.CustomChallenge("custom_1", Item.KOKORO, "英語15分", 3)
+        val done = setOf(
+            "kintore@$wed",
+            "walk@$wed",
+            "protein@$wed",
+            "custom_1@$wed",
+            "${MigakeruLogic.OPEN_GOAL_ID}@$wed",
+        )
+        val stats = MigakeruLogic.pillarBreakdown(done, listOf(custom))
+        assertEquals(3, stats.first { it.pillar == Item.KARADA }.count)
+        assertEquals(0, stats.first { it.pillar == Item.MITAME }.count)
+        assertEquals(1, stats.first { it.pillar == Item.KOKORO }.count)
+        assertTrue(MigakeruLogic.pillarBalanceHint(stats).contains(Item.MITAME))
+    }
+
+    @Test
+    fun sanitizeUserGoalTrimsAndCapsLength() {
+        assertEquals("夏までに体脂肪15%", MigakeruLogic.sanitizeUserGoal("  夏までに\n体脂肪15%  ").replace(" ", ""))
+        assertEquals(MigakeruLogic.USER_GOAL_MAX_LENGTH, MigakeruLogic.sanitizeUserGoal("あ".repeat(60)).length)
+    }
 }
 
 // v0.1.1: design v0.2 §5.3 pool completeness (mitame must have all 5 items).
