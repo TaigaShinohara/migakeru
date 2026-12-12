@@ -3,10 +3,13 @@ package com.taigashinohara.migakeru
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZonedDateTime
 
 class MigakeruLogicTest {
 
@@ -654,6 +657,51 @@ class MigakeruLogicTest {
         assertEquals(MigakeruLogic.UnlockState(3, 2, false), s)
         s = MigakeruLogic.applySettledDay(s, MigakeruLogic.DayOutcome.ALL_DONE)
         assertEquals(MigakeruLogic.UnlockState(4, 0, true), s)
+    }
+
+    @Test
+    fun customChallengeRoundTripAndPoints() {
+        val custom = MigakeruLogic.CustomChallenge("custom_1", Item.KOKORO, "英語を15分勉強する", 4)
+        val parsed = MigakeruLogic.parseCustom(MigakeruLogic.serializeCustom(custom))
+        assertEquals(custom, parsed)
+        assertNull(MigakeruLogic.parseCustom("invalid_format"))
+        assertNull(MigakeruLogic.parseCustom("walk|からだ|3|名前"))
+        val list = listOf(custom)
+        assertEquals("英語を15分勉強する", MigakeruLogic.itemById("custom_1", list)?.label)
+        assertEquals(4, MigakeruLogic.pointsOf("custom_1", list))
+        assertEquals(4, MigakeruLogic.dayEarned(listOf("custom_1"), setOf("custom_1"), customs = list))
+        assertEquals(4, MigakeruLogic.earnedPoints(setOf("custom_1@$wed"), list))
+        assertEquals(4, MigakeruLogic.dayDelta(listOf("custom_1"), setOf("custom_1"), wed, setOf("custom_1@$wed"), customs = list))
+        assertEquals(-1, MigakeruLogic.dayDelta(listOf("custom_1"), emptySet(), wed, emptySet(), customs = list))
+    }
+
+    @Test
+    fun reminderTriggerSameDayVsNextDay() {
+        val zone = ZoneId.of("Asia/Tokyo")
+        val morning = ZonedDateTime.of(2026, 11, 28, 9, 0, 0, 0, zone)
+        val expectedToday = ZonedDateTime.of(2026, 11, 28, 21, 0, 0, 0, zone).toInstant().toEpochMilli()
+        assertEquals(expectedToday, MigakeruLogic.nextReminderTriggerMillis(morning, 21, 0))
+
+        val lateNight = ZonedDateTime.of(2026, 11, 28, 22, 30, 0, 0, zone)
+        val expectedTomorrow = ZonedDateTime.of(2026, 11, 29, 21, 0, 0, 0, zone).toInstant().toEpochMilli()
+        assertEquals(expectedTomorrow, MigakeruLogic.nextReminderTriggerMillis(lateNight, 21, 0))
+    }
+
+    @Test
+    fun pendingReminderCountSkipsRestDaysStarterAndCompleted() {
+        val tue = LocalDate.of(2026, 11, 24) // Tuesday
+        val schedules = mapOf(
+            "kintore" to MigakeruLogic.ChallengeSchedule.Weekdays(
+                setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY),
+            ),
+        )
+        val set = listOf(MigakeruLogic.OPEN_GOAL_ID, "kintore", "skin")
+        // Starter is excluded, kintore is a rest day on Tuesday, only skin is pending.
+        assertEquals(1, MigakeruLogic.pendingReminderCount(set, emptySet(), tue, emptySet(), schedules))
+        assertNotNull(MigakeruLogic.reminderMessage(1))
+        // Once skin is completed, pending count drops to 0 and message is null.
+        assertEquals(0, MigakeruLogic.pendingReminderCount(set, setOf("skin"), tue, setOf("skin@$tue"), schedules))
+        assertNull(MigakeruLogic.reminderMessage(0))
     }
 }
 

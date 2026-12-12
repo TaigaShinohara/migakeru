@@ -2,6 +2,7 @@ package com.taigashinohara.migakeru
 
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.ZonedDateTime
 import java.time.temporal.TemporalAdjusters
 
 /** One polish item. [pillar] is one of KARADA / MITAME / KOKORO. */
@@ -86,8 +87,52 @@ object MigakeruLogic {
         Item("self_praise", Item.KOKORO, "自分を1つ褒める"),
     )
 
-    fun itemById(id: String): Item? =
-        CATALOG.firstOrNull { it.id == id }
+    // ---------- カスタム習慣（オリジナルチャレンジ） ----------
+
+    const val CUSTOM_ID_PREFIX = "custom_"
+    const val CUSTOM_LABEL_MAX_LENGTH = 24
+
+    data class CustomChallenge(
+        val id: String,
+        val pillar: String,
+        val label: String,
+        val points: Int,
+    ) {
+        fun toItem(): Item = Item(id, pillar, label)
+    }
+
+    fun isCustomId(id: String): Boolean = id.startsWith(CUSTOM_ID_PREFIX)
+
+    fun customColorForPillar(pillar: String): Int = when (pillar) {
+        Item.KARADA -> 0xFF7043
+        Item.MITAME -> 0xEC407A
+        else -> 0x26C6DA
+    }
+
+    fun sanitizeCustomLabel(raw: String): String =
+        raw.replace("\r", "").replace("\n", " ").trim().take(CUSTOM_LABEL_MAX_LENGTH)
+
+    fun serializeCustom(c: CustomChallenge): String {
+        val safeLabel = sanitizeCustomLabel(c.label)
+        val safePoints = c.points.coerceIn(1, 5)
+        val safePillar = if (c.pillar in setOf(Item.KARADA, Item.MITAME, Item.KOKORO)) c.pillar else Item.KARADA
+        return "${c.id}|$safePillar|$safePoints|$safeLabel"
+    }
+
+    fun parseCustom(raw: String): CustomChallenge? {
+        val parts = raw.split("|", limit = 4)
+        if (parts.size != 4) return null
+        val id = parts[0].trim()
+        val pillar = parts[1].trim()
+        val points = parts[2].toIntOrNull()?.coerceIn(1, 5) ?: return null
+        val label = sanitizeCustomLabel(parts[3])
+        if (!isCustomId(id) || id.length <= CUSTOM_ID_PREFIX.length || label.isEmpty()) return null
+        if (pillar !in setOf(Item.KARADA, Item.MITAME, Item.KOKORO)) return null
+        return CustomChallenge(id, pillar, label, points)
+    }
+
+    fun itemById(id: String, customs: List<CustomChallenge> = emptyList()): Item? =
+        CATALOG.firstOrNull { it.id == id } ?: customs.firstOrNull { it.id == id }?.toItem()
 
     /** Items the user can currently be served: base pool + unlocked reserves. */
     fun activeItems(unlocked: Set<String>): List<Item> =
@@ -134,7 +179,8 @@ object MigakeruLogic {
         "tea" to 1, "declare" to 3, "self_praise" to 2,
     )
 
-    fun pointsOf(id: String): Int = POINTS[id] ?: 1
+    fun pointsOf(id: String, customs: List<CustomChallenge> = emptyList()): Int =
+        POINTS[id] ?: customs.firstOrNull { it.id == id }?.points?.coerceIn(1, 5) ?: 1
 
     /**
      * v0.7.1: each challenge gets its own colour (0xRRGGBB) and a short
@@ -159,7 +205,8 @@ object MigakeruLogic {
         "sing" to 0xE1BEE7, "tea" to 0xA1887F, "declare" to 0xEF9A9A, "self_praise" to 0xF8BBD0,
     )
 
-    fun colorOf(id: String): Int = COLORS[id] ?: 0xD4AF37
+    fun colorOf(id: String, customs: List<CustomChallenge> = emptyList()): Int =
+        COLORS[id] ?: customs.firstOrNull { it.id == id }?.let { customColorForPillar(it.pillar) } ?: 0xD4AF37
 
     /** One cheer / benefit line per challenge, shown on its catalog card. */
     val TAGLINES: Map<String, String> = mapOf(
@@ -215,7 +262,8 @@ object MigakeruLogic {
         "self_praise" to "褒めた分だけ、自分が味方になる",
     )
 
-    fun taglineOf(id: String): String = TAGLINES[id] ?: ""
+    fun taglineOf(id: String, customs: List<CustomChallenge> = emptyList()): String =
+        TAGLINES[id] ?: if (customs.any { it.id == id } || isCustomId(id)) "自分だけのオリジナル習慣" else ""
 
     /**
      * v0.10.0: genres — cross-cutting shelves over the catalog so the
@@ -381,15 +429,20 @@ object MigakeruLogic {
 
     /** Points earned from completions alone (settlement misses are not
      *  subtracted — this is the pride number, not the balance). */
-    fun earnedPoints(done: Set<String>): Int =
+    fun earnedPoints(done: Set<String>, customs: List<CustomChallenge> = emptyList()): Int =
         ownDone(done).sumOf { e ->
             val id = e.substringBeforeLast('@')
-            if (doneDate(e) != null && itemById(id) != null) pointsOf(id) else 0
+            if (doneDate(e) != null && itemById(id, customs) != null) pointsOf(id, customs) else 0
         }
 
-    fun dayEarned(setIds: List<String>, doneIds: Set<String>, bonusId: String? = null): Int {
-        val earned = setIds.toSet().intersect(doneIds).sumOf { pointsOf(it) }
-        return if (bonusId != null && bonusId !in setIds && bonusId in doneIds) earned + pointsOf(bonusId) else earned
+    fun dayEarned(
+        setIds: List<String>,
+        doneIds: Set<String>,
+        bonusId: String? = null,
+        customs: List<CustomChallenge> = emptyList(),
+    ): Int {
+        val earned = setIds.toSet().intersect(doneIds).sumOf { pointsOf(it, customs) }
+        return if (bonusId != null && bonusId !in setIds && bonusId in doneIds) earned + pointsOf(bonusId, customs) else earned
     }
 
     // ---- v0.13.0: 今日の空 — the day's reason comes from outside ----
@@ -642,7 +695,40 @@ object MigakeruLogic {
         allDone: Set<String>,
         bonusId: String? = null,
         schedules: Map<String, ChallengeSchedule> = emptyMap(),
-    ): Int = dayEarned(setIds, doneIds, bonusId) - dayMisses(setIds, doneIds, date, allDone, schedules)
+        customs: List<CustomChallenge> = emptyList(),
+    ): Int = dayEarned(setIds, doneIds, bonusId, customs) - dayMisses(setIds, doneIds, date, allDone, schedules)
+
+    // ---- リマインダー通知 ----
+
+    const val DEFAULT_REMINDER_HOUR = 21
+    const val DEFAULT_REMINDER_MINUTE = 0
+
+    /** 次回リマインダー時刻（エポックミリ秒）。当日分が未来なら当日、過ぎていれば翌日。 */
+    fun nextReminderTriggerMillis(now: ZonedDateTime, hour: Int, minute: Int): Long {
+        val h = hour.coerceIn(0, 23)
+        val m = minute.coerceIn(0, 59)
+        val candidate = now.withHour(h).withMinute(m).withSecond(0).withNano(0)
+        val target = if (candidate.isAfter(now)) candidate else candidate.plusDays(1)
+        return target.toInstant().toEpochMilli()
+    }
+
+    /** リマインダー対象となる「今日の未完了かつ休養日でない自分のチャレンジ」件数。 */
+    fun pendingReminderCount(
+        setIds: List<String>,
+        doneIds: Set<String>,
+        date: LocalDate,
+        allDone: Set<String>,
+        schedules: Map<String, ChallengeSchedule> = emptyMap(),
+    ): Int = ownIds(setIds).count { id ->
+        id !in doneIds && !isRestDay(id, date, allDone, schedules)
+    }
+
+    /** 未完了がある日だけ通知本文を返す。すべて終わっている日は null（通知しない）。 */
+    fun reminderMessage(pendingCount: Int): String? = when {
+        pendingCount <= 0 -> null
+        pendingCount == 1 -> "今日のチャレンジ、あと1件。仕上げていこう。"
+        else -> "今日のチャレンジ、あと${pendingCount}件。できる分だけでも整えていこう。"
+    }
 
     const val INITIAL_SLOTS = 3
     const val MAX_SLOTS = 6

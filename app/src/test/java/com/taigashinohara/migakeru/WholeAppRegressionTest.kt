@@ -1,5 +1,6 @@
 package com.taigashinohara.migakeru
 
+import android.Manifest
 import android.content.Context
 import android.os.Looper
 import android.view.View
@@ -395,5 +396,49 @@ class WholeAppRegressionTest {
         launch()
         assertEquals(MigakeruLogic.pointsOf("kintore") * 2, prefs.getInt("score_total", -1))
         assertEquals(2, prefs.getInt("ch_streak", -1))
+    }
+
+    @Test
+    fun customChallengeCanBeCreatedCompletedAndDeleted() {
+        setUp(challenge = "skin")
+        val activity = launch().get()
+        val created = activity.addCustomChallenge(Item.KOKORO, "英語を15分勉強する", 4)
+        assertNotNull(created)
+        val customId = created!!.id
+        assertTrue(prefs.getStringSet("ch_set", emptySet())!!.contains(customId))
+
+        // Re-launch to verify custom challenge renders on Today and earns custom points.
+        prefs.edit().putStringSet("done", setOf("$customId@$date")).apply()
+        val refreshed = launch().get()
+        assertTrue(refreshed.shows("英語を15分勉強する"))
+        assertTrue(refreshed.shows("4 pt"))
+
+        refreshed.deleteCustomChallenge(customId)
+        assertTrue(customId !in (prefs.getStringSet("ch_set", emptySet()) ?: emptySet()))
+        assertTrue((prefs.getStringSet("ch_custom", emptySet()) ?: emptySet()).isEmpty())
+    }
+
+    @Test
+    fun reminderNotificationSuppressedWhenAllDoneAndFiresWhenPending() {
+        setUp(challenge = "skin")
+        val activity = launch().get()
+        activity.enableReminder(21, 0)
+        assertTrue(ReminderScheduler.isEnabled(prefs))
+        assertEquals(21, ReminderScheduler.hour(prefs))
+        assertEquals(0, ReminderScheduler.minute(prefs))
+
+        // Without notification permission on API 33+, reminder is safely skipped.
+        assertFalse(ReminderScheduler.showReminderIfNeeded(activity, time))
+
+        // With notification permission granted and pending own challenge -> reminder fires.
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        assertTrue(ReminderScheduler.showReminderIfNeeded(activity, time))
+
+        // Once today's challenge is done -> smart suppression skips notification.
+        prefs.edit().putStringSet("done", setOf("skin@$date")).apply()
+        assertFalse(ReminderScheduler.showReminderIfNeeded(activity, time))
+
+        activity.disableReminder()
+        assertTrue(!ReminderScheduler.isEnabled(prefs))
     }
 }
