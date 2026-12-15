@@ -1,5 +1,6 @@
 package com.taigashinohara.migakeru
 
+import android.app.AlertDialog
 import android.content.Context
 import android.os.Looper
 import android.text.Layout
@@ -24,6 +25,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowAlertDialog
 
 /**
  * Pre-delivery UI verification on the JVM (docs/UI_VERIFICATION.md).
@@ -133,7 +135,7 @@ class MainActivityScreenTest {
     @Test
     fun onboardingEntry_rendersNonBlank() {
         val activity = launch(obDone = false)
-        assertNonBlank(activity, "男磨きは、モテるためじゃない。")
+        assertNonBlank(activity, "モテるためじゃない。")
         shot(activity, "onboarding_entry")
     }
 
@@ -240,7 +242,7 @@ class MainActivityScreenTest {
         assertTrue("catalog button not found", btn != null)
         btn!!.performClick()
         settle(root)
-        assertNonBlank(activity, "チャレンジ", "セット中", "筋トレに行く")
+        assertNonBlank(activity, "チャレンジ", "今日の分", "筋トレに行く")
         shot(activity, "catalog")
     }
 
@@ -302,13 +304,13 @@ class MainActivityScreenTest {
         box!!.performClick()
         settle(root)
         val setBtn = allViews(root).filterIsInstance<Button>()
-            .firstOrNull { it.text.toString() == "このチャレンジをセットする" }
+            .firstOrNull { it.text.toString() == "今日の分にする" }
         assertTrue("set button not found", setBtn != null)
         setBtn!!.performClick()
         settle(root)
         val set = prefs.getStringSet("ch_set", emptySet()) ?: emptySet()
         assertTrue("nails not added to set: $set", "nails" in set)
-        assertNonBlank(activity, "セット中")
+        assertNonBlank(activity, "今日の分に入っている")
     }
 
     /** v0.15.0: personal things live behind the mirror's profile button.
@@ -318,7 +320,7 @@ class MainActivityScreenTest {
         val activity = launch(obDone = true)
         clickTab(activity, "鏡")
         clickTab(activity, "プロフィール")
-        assertNonBlank(activity, "プロフィール", "ヘルスケア連携", "端末AI", "状態を確認", "プライバシーポリシー")
+        assertNonBlank(activity, "プロフィール", "ヘルスケア連携", "相棒のひとこと", "くわしく見る", "プライバシーポリシー")
         shot(activity, "profile")
     }
 
@@ -331,6 +333,7 @@ class MainActivityScreenTest {
         val activity = launch(obDone = true)
         clickTab(activity, "鏡")
         clickTab(activity, "プロフィール")
+        clickTab(activity, "くわしく見る")
         clickTab(activity, "状態を確認")
         val found = texts(activity.window.decorView)
         assertTrue("busy state must clear: $found", found.none { it.contains("確認中") })
@@ -513,6 +516,96 @@ class MainActivityScreenTest {
     fun back_duringOnboarding_isNotIntercepted() {
         val activity = launch(obDone = false)
         pressBack(activity)
-        assertTrue("onboarding back falls through to the system", activity.isFinishing)
+        assertTrue("first page back falls through to the system", activity.isFinishing)
+    }
+
+    @Test
+    fun back_duringOnboarding_returnsToPreviousPage() {
+        val activity = launch(obDone = false)
+        clickTab(activity, "次へ")
+        pressBack(activity)
+        assertTrue("page back must not leave the app", !activity.isFinishing)
+        assertNonBlank(activity, "モテるためじゃない")
+    }
+
+    /** Skip and "あとで試す" both land on 今日 with three gentle tasks. */
+    @Test
+    fun skip_landsOnTodayWithThreeGentleTasks() {
+        val activity = launch(obDone = false)
+        clickTab(activity, "スキップ")
+        assertNonBlank(activity, "マイチャレンジ", "水をコップ1杯飲む", "好きな曲を1曲聴く", "アプリを開いて目標を確認する")
+        assertTrue(
+            "catalog must not be the landing screen",
+            texts(activity.window.decorView).none { it.contains("‹ 今日にもどる") },
+        )
+        val prefs = RuntimeEnvironment.getApplication()
+            .getSharedPreferences("migakeru", Context.MODE_PRIVATE)
+        assertEquals(
+            setOf(MigakeruLogic.OPEN_GOAL_ID, "water", "music"),
+            prefs.getStringSet("ch_set", emptySet()),
+        )
+        shot(activity, "today_first_run")
+    }
+
+    @Test
+    fun emptySet_explainsHowToChoose() {
+        RuntimeEnvironment.getApplication()
+            .getSharedPreferences("migakeru", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("ch_init", true)
+            .putStringSet("ch_set", emptySet())
+            .commit()
+        val activity = launch(obDone = true)
+        assertNonBlank(activity, "今日の分は、まだない")
+    }
+
+    @Test
+    fun skyDialog_namesTheRealScreen() {
+        val activity = launch(obDone = true)
+        clickTab(activity, "天気を使う")
+        val dialog = ShadowAlertDialog.getLatestDialog() as AlertDialog
+        val message = shadowOf(dialog).message?.toString()
+            ?: throw AssertionError("dialog has no message")
+        assertTrue(message.contains("プロフィール"))
+        assertTrue("dialog still names a missing screen: $message", !message.contains("わたし"))
+    }
+
+    @Test
+    fun startupError_offersRetryAndHidesTheStack() {
+        val activity = launch(obDone = true)
+        val method = MainActivity::class.java.getDeclaredMethod("showError", Throwable::class.java)
+        method.isAccessible = true
+        method.invoke(activity, IllegalStateException("probe"))
+        settle(activity.window.decorView)
+        fun shown() = allViews(activity.window.decorView)
+            .filter { it.isShown }
+            .filterIsInstance<TextView>()
+            .map { it.text?.toString().orEmpty() }
+        val found = shown()
+        assertTrue("plain error missing: $found", found.any { it.contains("うまく開けなかった") })
+        assertTrue("retry missing: $found", found.any { it == "もう一度開く" })
+        assertTrue("stack is visible by default: $found", found.none { it.contains("IllegalStateException") })
+        clickTab(activity, "詳しく")
+        assertTrue(shown().any { it.contains("IllegalStateException") })
+    }
+
+    @Test
+    fun catalog_isOneColumnAtFontScale1_3() {
+        RuntimeEnvironment.setFontScale(1.3f)
+        try {
+            val activity = launch(obDone = true)
+            clickTab(activity, "チャレンジを選ぶ・変える")
+            val cards = allViews(activity.window.decorView).filter {
+                it.contentDescription?.toString()?.contains("ポイント") == true
+            }
+            assertTrue("no catalog cards", cards.isNotEmpty())
+            val rows = cards.map { it.parent as android.view.ViewGroup }.distinct()
+            assertTrue(
+                "a row still has two cards: ${rows.map { it.childCount }}",
+                rows.all { it.childCount == 1 },
+            )
+        } finally {
+            RuntimeEnvironment.setFontScale(1.0f)
+        }
     }
 }

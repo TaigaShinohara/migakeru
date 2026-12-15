@@ -91,11 +91,20 @@ class WholeAppRegressionTest {
         val activity = launch().get()
         assertTrue(activity.shows("鏡の自分に"))
         activity.click("スキップ")
-        // v0.14.2: even a skipped onboarding starts with the starter
-        // challenge in the set (opens = done).
-        assertTrue(activity.shows("セット中 1"))
-        activity.click("今日")
+        // A skipped first launch lands on 今日 with three gentle tasks,
+        // not the catalog. The opener is already done; two are still open.
         assertTrue(activity.shows("マイチャレンジ"))
+        assertFalse(activity.shows("‹ 今日にもどる"))
+        assertTrue(activity.shows("水をコップ1杯飲む"))
+        assertTrue(activity.shows("好きな曲を1曲聴く"))
+        assertEquals(
+            setOf(MigakeruLogic.OPEN_GOAL_ID, "water", "music"),
+            prefs.getStringSet("ch_set", emptySet()),
+        )
+        assertEquals("quick", prefs.getString("catalog_genre", null))
+        activity.click("チャレンジを選ぶ・変える")
+        assertTrue(activity.shows("水をコップ1杯飲む"))
+        assertFalse(activity.shows("筋トレに行く"))
     }
 
     @Test
@@ -153,7 +162,7 @@ class WholeAppRegressionTest {
         })
         val activity = controller.get()
         activity.click("鏡")
-        assertTrue(activity.shows("精算待ち"))
+        assertTrue(activity.shows("集計中"))
         assertEquals(past.minusDays(1).toString(), prefs.getString("score_settled_until", null))
         assertEquals(0, prefs.getInt("score_total", 0))
         failing = false
@@ -277,13 +286,13 @@ class WholeAppRegressionTest {
         activity.click("‹ もどる")
         activity.click("完了を試す")
         activity.click("次へ")
-        activity.click("始める")
-        // v0.14.2: the initial set is the starter challenge + the trial.
-        assertTrue(activity.shows("セット中 2"))
-        assertEquals(
-            setOf(MigakeruLogic.OPEN_GOAL_ID, record.substringBefore('@')),
-            prefs.getStringSet("ch_set", emptySet()),
-        )
+        activity.click("今日をはじめる")
+        assertTrue(activity.shows("マイチャレンジ"))
+        assertFalse(activity.shows("‹ 今日にもどる"))
+        val set = prefs.getStringSet("ch_set", emptySet()) ?: emptySet()
+        assertEquals(3, set.size)
+        assertTrue(set.contains(MigakeruLogic.OPEN_GOAL_ID))
+        assertTrue(set.contains(record.substringBefore('@')))
     }
 
     /** v0.14.2: opening the app completes the starter challenge. */
