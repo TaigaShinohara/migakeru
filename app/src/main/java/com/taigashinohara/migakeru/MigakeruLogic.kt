@@ -246,7 +246,7 @@ object MigakeruLogic {
         ),
         Genre(
             "health", "ヘルスケアで自動チェックできる系",
-            "歩数・体重・睡眠など、ヘルスケアの記録で測れるもの。わたし画面から連携すると自動チェック",
+            "歩数・体重・睡眠など、ヘルスケアの記録で測れるもの。プロフィールから連携すると自動チェック",
             listOf(
                 "walk", "stairs", "weigh", "sleep_prep", "meditation",
                 "kintore", "squat", "pushup", "plank", "radio", "abs",
@@ -493,6 +493,40 @@ object MigakeruLogic {
     const val INITIAL_SLOTS = 3
     const val MAX_SLOTS = 6
 
+    /**
+     * The onboarding practice item. Never the auto-checked opener:
+     * tapping "アプリを開いた" does not teach the gesture.
+     */
+    fun trialItem(focus: String?): Item {
+        val pillar = focus ?: Item.KARADA
+        return CATALOG
+            .filter { it.pillar == pillar && it.id != OPEN_GOAL_ID }
+            .minBy { pointsOf(it.id) }
+    }
+
+    /**
+     * The first 今日 for a brand-new user: the opener, the trial they
+     * actually tapped, then easy 1-point tasks, up to [INITIAL_SLOTS].
+     * Existing saves are never passed through here.
+     */
+    fun initialChallengeSet(focus: String?, trialId: String?): List<String> {
+        val gentle = when (focus) {
+            Item.KARADA -> listOf("water", "neckroll")
+            Item.MITAME -> listOf("skin", "hair")
+            Item.KOKORO -> listOf("music", "breath")
+            else -> listOf("water", "music")
+        }
+        val ids = mutableListOf(OPEN_GOAL_ID)
+        if (!trialId.isNullOrEmpty() && trialId != OPEN_GOAL_ID && itemById(trialId) != null) {
+            ids += trialId
+        }
+        for (id in gentle) {
+            if (ids.size >= INITIAL_SLOTS) break
+            if (id !in ids && itemById(id) != null) ids += id
+        }
+        return ids
+    }
+
     /** Consecutive all-done days needed to unlock one more slot. */
     const val UNLOCK_STREAK_DAYS = 3
 
@@ -686,8 +720,8 @@ object MigakeruLogic {
         "戻ってきてくれて嬉しいよ。",
     )
     private val LINES_UNLOCK_NEAR = listOf(
-        "あと1日、全部できたら枠が増えるよ。",
-        "枠まであと少し。その調子でいこう。",
+        "あと1日、全部できたら、もう1つ選べるよ。",
+        "もう1つまであと少し。その調子でいこう。",
     )
 
     private fun greetingPoolForHour(hour: Int): List<String> = when (hour) {

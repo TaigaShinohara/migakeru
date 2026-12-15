@@ -297,7 +297,7 @@ class MigakeruLogicTest {
         assertTrue(plain.startsWith("おはよう"))
         // A slot unlock one day away is pointed at when nothing else applies.
         val unlock = MigakeruLogic.buddyLine(9, day, 0, 3, day.minusDays(1), unlockNear = true)
-        assertTrue(unlock.contains("枠"))
+        assertTrue(unlock.contains("もう1つ"))
         // Greetings rotate across days instead of one fixed sentence.
         val lines = (0..5).map {
             MigakeruLogic.buddyLine(9, day.plusDays(it.toLong()), 0, 3, null, unlockNear = false)
@@ -314,6 +314,20 @@ class MigakeruLogicTest {
         assertEquals(1, MigakeruLogic.pointsOf(first.id))
         assertTrue(MigakeruLogic.genreById("quick")!!.itemIds.contains(first.id))
         assertTrue(MigakeruLogic.genreById("mental")!!.itemIds.contains(first.id))
+    }
+
+    /** A new person starts with the opener plus easy tasks, never the gym. */
+    @Test
+    fun initialChallengeSet_isThreeGentleTasks() {
+        val fresh = MigakeruLogic.initialChallengeSet(null, null)
+        assertEquals(listOf(MigakeruLogic.OPEN_GOAL_ID, "water", "music"), fresh)
+        val body = MigakeruLogic.initialChallengeSet(Item.KARADA, "neckroll")
+        assertEquals(listOf(MigakeruLogic.OPEN_GOAL_ID, "neckroll", "water"), body)
+        val heart = MigakeruLogic.initialChallengeSet(Item.KOKORO, null)
+        assertEquals(listOf(MigakeruLogic.OPEN_GOAL_ID, "music", "breath"), heart)
+        assertTrue(fresh.none { it == "kintore" })
+        assertEquals("music", MigakeruLogic.trialItem(Item.KOKORO).id)
+        assertEquals("neckroll", MigakeruLogic.trialItem(null).id)
     }
 
     /** v0.7.0: every catalog challenge carries points in 1..5. */
