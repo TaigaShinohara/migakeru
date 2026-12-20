@@ -425,8 +425,39 @@ class WholeAppRegressionTest {
         assertTrue(refreshed.shows("4 pt"))
 
         refreshed.deleteCustomChallenge(customId)
+        val history = refreshed.historicalChallenges()
+        assertEquals(4, MigakeruLogic.pointsOf(customId, history))
+        assertEquals(mapOf(Drum.MOON to 1), Drum.counts(setOf(customId, MigakeruLogic.OPEN_GOAL_ID), history))
+        assertFalse(prefs.all.toString().contains(created.label))
         assertTrue(customId !in (prefs.getStringSet("ch_set", emptySet()) ?: emptySet()))
         assertTrue((prefs.getStringSet("ch_custom", emptySet()) ?: emptySet()).isEmpty())
+    }
+
+    @Test
+    fun skyHasNeutralFallbackAndSnowTakesPriorityOverRain() {
+        val day = LaundrySky(12)
+        assertFalse(day.rain || day.wind || day.snow)
+        assertTrue(day.colors != LaundrySky(23).colors)
+        val wet = MigakeruLogic.DaySky(61, 8.0, 3.0, 0.0, 95, 40.0)
+        val snow = day.copy(forecast = wet.copy(code = 73))
+        assertTrue(day.copy(forecast = wet).rain)
+        assertTrue(snow.snow && snow.wind && !snow.rain)
+    }
+
+    @Test
+    fun roofReturnsToTodayAfterMidnightAndKeepsLegacyGraduation() {
+        setUp(challenge = "skin")
+        prefs.edit().putStringSet("graduated", setOf("skin")).apply()
+        val controller = launch()
+        val activity = controller.get()
+        activity.click("鏡")
+        assertTrue(activity.shows("卒業　" + MigakeruLogic.itemById("skin")!!.label))
+        activity.click("‹")
+        val next = time.plusDays(1)
+        activity.now = { next }
+        controller.pause().resume()
+        idle()
+        assertTrue(activity.shows("屋上　${next.monthValue}月${next.dayOfMonth}日"))
     }
 
     @Test

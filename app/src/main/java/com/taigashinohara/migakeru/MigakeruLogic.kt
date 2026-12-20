@@ -487,7 +487,7 @@ object MigakeruLogic {
         return "いまは「${max?.pillar ?: Item.KARADA}」が中心。自分のペースで広げていこう。"
     }
 
-    const val DEFAULT_USER_GOAL = "自分のこと、昨日より少し好きになる"
+    const val DEFAULT_USER_GOAL = "自分のこと、昨日より少し好きになる。"
     const val USER_GOAL_MAX_LENGTH = 40
 
     fun sanitizeUserGoal(raw: String): String =
@@ -1022,7 +1022,7 @@ object MigakeruLogic {
     private val GREETINGS_MORNING = listOf(
         "おはよう！今日も整えていこう！",
         "おはよう。まずは1つからでいい。",
-        "おはよう！深呼吸して、始めよう。",
+        "おはよう。お店の灯りをつけたよ。",
     )
     private val GREETINGS_MIDDAY = listOf(
         "こんにちは！調子はどうだい？",
@@ -1036,21 +1036,21 @@ object MigakeruLogic {
     )
     private val GREETINGS_NIGHT = listOf(
         "夜だな。無理せずいこう。おつかれさま！",
-        "夜は静かに。できる分だけでいい。",
+        "夜の店番は任せて。ゆっくり休んでね。",
         "遅くまでおつかれさま。今日はここまででも十分。",
     )
     private val LINES_SOME_DONE = listOf(
-        "いいぞ、進んでる。",
+        "窓の向こうに、海が見えたよ。",
         "その調子。あとは急がなくていい。",
         "できた分だけ、ちゃんと積み上がってる。",
     )
     private val LINES_ALL_DONE = listOf(
         "全部できた！今日はもう十分だ。",
         "全部完了。よく整えたね！",
-        "完璧だ。その調子でいこう。",
+        "全部完了！看板も金色だよ。",
     )
     private val LINES_RETURN = listOf(
-        "おかえり。待ってたよ。",
+        "おかえり。灯りをつけて待ってたよ。",
         "久しぶり。今日もここからでいい。",
         "戻ってきてくれて嬉しいよ。",
     )
