@@ -89,7 +89,7 @@ class WholeAppRegressionTest {
     @Config(sdk = [28])
     fun onboardingAndMainStartOnAndroid9() {
         val activity = launch().get()
-        assertTrue(activity.shows("鏡の自分に"))
+        assertTrue(activity.shows("自分のこと、昨日より少し好きになる"))
         activity.click("スキップ")
         // A skipped first launch lands on 今日 with three gentle tasks,
         // not the catalog. The opener is already done; two are still open.
