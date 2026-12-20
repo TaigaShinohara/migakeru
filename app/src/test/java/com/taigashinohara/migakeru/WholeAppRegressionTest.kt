@@ -1,5 +1,6 @@
 package com.taigashinohara.migakeru
 
+import android.Manifest
 import android.content.Context
 import android.os.Looper
 import android.view.View
@@ -393,5 +394,88 @@ class WholeAppRegressionTest {
         assertNull(SkyWeather.parseResponse(response, date.plusDays(1)))
         assertNotNull(SkyWeather.parseResponse(response, date.minusDays(1)))
         assertTrue(SkyWeather.url(1.0, 2.0, ZoneId.of("America/Los_Angeles")).contains("timezone=America%2FLos_Angeles"))
+    }
+
+    @Test
+    fun weeklyWorkoutRestDayDoesNotPenalizeOrBreakStreak() {
+        // Thursday 2026-11-26: settles Mon (done), Tue (rest), Wed (done).
+        time = ZonedDateTime.of(2026, 11, 26, 14, 0, 0, 0, ZoneId.of("Asia/Tokyo"))
+        val mon = LocalDate.of(2026, 11, 23)
+        val wed = LocalDate.of(2026, 11, 25)
+        setUp(start = mon, challenge = "kintore")
+        prefs.edit().putStringSet("done", setOf("kintore@$mon", "kintore@$wed")).apply()
+        launch()
+        assertEquals(MigakeruLogic.pointsOf("kintore") * 2, prefs.getInt("score_total", -1))
+        assertEquals(2, prefs.getInt("ch_streak", -1))
+    }
+
+    @Test
+    fun customChallengeCanBeCreatedCompletedAndDeleted() {
+        setUp(challenge = "skin")
+        val activity = launch().get()
+        val created = activity.addCustomChallenge(Item.KOKORO, "英語を15分勉強する", 4)
+        assertNotNull(created)
+        val customId = created!!.id
+        assertTrue(prefs.getStringSet("ch_set", emptySet())!!.contains(customId))
+
+        // Re-launch to verify custom challenge renders on Today and earns custom points.
+        prefs.edit().putStringSet("done", setOf("$customId@$date")).apply()
+        val refreshed = launch().get()
+        assertTrue(refreshed.shows("英語を15分勉強する"))
+        assertTrue(refreshed.shows("4 pt"))
+
+        refreshed.deleteCustomChallenge(customId)
+        assertTrue(customId !in (prefs.getStringSet("ch_set", emptySet()) ?: emptySet()))
+        assertTrue((prefs.getStringSet("ch_custom", emptySet()) ?: emptySet()).isEmpty())
+    }
+
+    @Test
+    fun reminderNotificationSuppressedWhenAllDoneAndFiresWhenPending() {
+        setUp(challenge = "skin")
+        val activity = launch().get()
+        activity.enableReminder(21, 0)
+        assertTrue(ReminderScheduler.isEnabled(prefs))
+        assertEquals(21, ReminderScheduler.hour(prefs))
+        assertEquals(0, ReminderScheduler.minute(prefs))
+
+        // Without notification permission on API 33+, reminder is safely skipped.
+        assertFalse(ReminderScheduler.showReminderIfNeeded(activity, time))
+
+        // With notification permission granted and pending own challenge -> reminder fires.
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        assertTrue(ReminderScheduler.showReminderIfNeeded(activity, time))
+
+        // Once today's challenge is done -> smart suppression skips notification.
+        prefs.edit().putStringSet("done", setOf("skin@$date")).apply()
+        assertFalse(ReminderScheduler.showReminderIfNeeded(activity, time))
+
+        activity.disableReminder()
+        assertTrue(!ReminderScheduler.isEnabled(prefs))
+    }
+
+    @Test
+    fun userGoalCanBeEditedAndShownOnStarterRow() {
+        setUp(challenge = MigakeruLogic.OPEN_GOAL_ID)
+        val activity = launch().get()
+        assertEquals(MigakeruLogic.DEFAULT_USER_GOAL, activity.userGoal())
+
+        activity.saveUserGoal("夏までに姿勢と肌を整える", Item.MITAME)
+        assertEquals("夏までに姿勢と肌を整える", activity.userGoal())
+        assertEquals(Item.MITAME, prefs.getString("ob_focus", ""))
+
+        val refreshed = launch().get()
+        assertTrue(refreshed.shows("目標：夏までに姿勢と肌を整える"))
+    }
+
+    @Test
+    fun allActiveDoneBannerAndMirrorPillarBalanceRender() {
+        setUp(challenge = "skin")
+        prefs.edit().putStringSet("done", setOf("skin@$date", "walk@${date.minusDays(1)}")).apply()
+        val activity = launch().get()
+        assertTrue(activity.shows("今日のマイチャレンジ全完了！"))
+
+        activity.click("鏡")
+        assertTrue(activity.shows("3柱バランス"))
+        assertTrue(activity.shows("自己ベスト更新中"))
     }
 }

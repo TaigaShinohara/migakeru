@@ -22,9 +22,9 @@ internal enum class Drum(val pillar: String, val tint: Int, val sea: String, val
     companion object {
         fun forPillar(pillar: String) = entries.first { it.pillar == pillar }
 
-        fun counts(ids: Set<String>): Map<Drum, Int> =
+        fun counts(ids: Set<String>, customs: List<MigakeruLogic.CustomChallenge> = emptyList()): Map<Drum, Int> =
             ids.asSequence().filterNot { it == MigakeruLogic.OPEN_GOAL_ID }
-                .mapNotNull { id -> MigakeruLogic.itemById(id)?.let { forPillar(it.pillar) } }
+                .mapNotNull { id -> MigakeruLogic.itemById(id, customs)?.let { forPillar(it.pillar) } }
                 .groupingBy { it }.eachCount()
     }
 }

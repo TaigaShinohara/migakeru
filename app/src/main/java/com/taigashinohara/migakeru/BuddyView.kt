@@ -797,9 +797,24 @@ class ChallengeIconView(context: Context, private val itemId: String, rgb: Int) 
                 }
                 canvas.drawPath(spark, paint)
             }
-            else -> { // fallback: a plain star of effort — a filled circle dot
-                fill()
-                canvas.drawCircle(x(50f), y(50f), x(16f), paint)
+            else -> {
+                if (MigakeruLogic.isCustomId(itemId)) {
+                    // カスタム習慣は星形のスパークルで表示
+                    fill()
+                    val spark = Path().apply {
+                        moveTo(x(50f), y(10f))
+                        quadTo(x(57f), y(43f), x(90f), y(50f))
+                        quadTo(x(57f), y(57f), x(50f), y(90f))
+                        quadTo(x(43f), y(57f), x(10f), y(50f))
+                        quadTo(x(43f), y(43f), x(50f), y(10f))
+                        close()
+                    }
+                    canvas.drawPath(spark, paint)
+                } else {
+                    // fallback: a plain star of effort — a filled circle dot
+                    fill()
+                    canvas.drawCircle(x(50f), y(50f), x(16f), paint)
+                }
             }
         }
     }
