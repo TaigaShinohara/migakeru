@@ -349,6 +349,9 @@ class MainActivityScreenTest {
         chip!!.performClick()
         settle(root)
         assertNonBlank(activity, "メンタル系", "ありがとうを伝える")
+        val selected = allViews(root).filterIsInstance<TextView>().single { it.text.toString() == "メンタル系" }
+        assertTrue(selected.isSelected)
+        assertTrue(selected.height >= 48 * activity.resources.displayMetrics.density)
         shot(activity, "catalog_genre")
     }
 
@@ -372,7 +375,7 @@ class MainActivityScreenTest {
         val activity = launch(obDone = true)
         openGuide(activity)
         // v0.11.2: pillar sections organise the shelf.
-        assertNonBlank(activity, "整え図鑑", "からだ", "みため", "こころ", "爪と手")
+        assertNonBlank(activity, "やり方図鑑", "からだ", "みため", "こころ", "爪と手")
         shot(activity, "guide")
     }
 
@@ -391,13 +394,13 @@ class MainActivityScreenTest {
         box!!.performClick()
         settle(root)
         val setBtn = allViews(root).filterIsInstance<Button>()
-            .firstOrNull { it.text.toString() == "今日の分にする" }
+            .firstOrNull { it.text.toString() == "追加する" }
         assertTrue("set button not found", setBtn != null)
         setBtn!!.performClick()
         settle(root)
         val set = prefs.getStringSet("ch_set", emptySet()) ?: emptySet()
         assertTrue("nails not added to set: $set", "nails" in set)
-        assertNonBlank(activity, "今日の分に入っている")
+        assertNonBlank(activity, "セット中")
     }
 
     /** v0.15.0: personal things live behind the mirror's profile button.
@@ -424,7 +427,7 @@ class MainActivityScreenTest {
         clickTab(activity, "状態を確認")
         val found = texts(activity.window.decorView)
         assertTrue("busy state must clear: $found", found.none { it.contains("確認中") })
-        assertTrue("result must show: $found", found.any { it.contains("この端末では端末AIは使えない") })
+        assertTrue("result must show: $found", found.any { it.contains("この端末ではAIを使えません") })
     }
 
     /** v0.13.1: opening the app must land on the doing — the checklist
@@ -560,7 +563,7 @@ class MainActivityScreenTest {
         val activity = launch(obDone = true)
         openGuide(activity)
         val next = recreated(activity)
-        assertNonBlank(next, "整え図鑑", "からだ")
+        assertNonBlank(next, "やり方図鑑", "からだ")
     }
 
     @Test
