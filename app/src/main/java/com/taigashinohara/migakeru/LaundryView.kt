@@ -25,6 +25,12 @@ internal enum class Drum(val pillar: String, val tint: Int, val sea: String, val
     STAR(Item.MITAME, 0x76EFDE, "ガラスの入り江", 0x0A505B, 0x39C8AE),
     MOON(Item.KOKORO, 0xFFD379, "月の海", 0x192254, 0x548FED);
 
+    val symbol get() = when (this) {
+        SUN -> "☀︎"
+        STAR -> "✦"
+        MOON -> "☾"
+    }
+
     companion object {
         fun forPillar(pillar: String) = entries.first { it.pillar == pillar }
 
@@ -352,8 +358,49 @@ internal class LaundryView(
                     keeper.draw(this, Mood.SMILE, Tomoshi.Activity.SAIL, tide, phase in 0.55f..0.58f)
                 }
                 repeat(counts.getOrDefault(kind, 0)) { i ->
-                    dot(56 + (i % 3) * 10, 5 - i * 9, 4, kind.tint)
+                    val x = (i * 41 + 68) % 125 - 62
+                    val y = 30 + i * 13 % 35
+                    when (kind) {
+                        Drum.SUN -> {
+                            dot(x, y, 6, 0xffa263)
+                            dot(x, y, 3, 0xfff9ce)
+                            box(x - 7, y + 9, 14, 1, 0xffcd91)
+                        }
+                        Drum.STAR -> withSave {
+                            rotate(45f, x.toFloat(), y.toFloat())
+                            box(x - 5, y - 5, 10, 10, 0x52e5d6)
+                            box(x - 5, y - 5, 4, 10, 0xe7fff5)
+                        }
+                        Drum.MOON -> emblem(Drum.STAR, -21 + (i * 37 % 93), -76 + (i * 13 % 28), 7, 0xffe49e, kind.sky)
+                    }
                 }
+            }
+        }
+    }
+
+    private fun Canvas.emblem(kind: Drum, x: Int, y: Int, radius: Int, color: Int, ground: Int) = withSave {
+        translate(x.toFloat(), y.toFloat())
+        scale(radius / 10f, radius / 10f)
+        when (kind) {
+            Drum.SUN -> {
+                dot(0, 0, 5, color)
+                repeat(8) {
+                    box(-1, -10, 2, 4, color)
+                    rotate(45f)
+                }
+            }
+            Drum.STAR -> repeat(4) {
+                path.reset()
+                path.moveTo(0f, -10f)
+                path.lineTo(4f, 0f)
+                path.lineTo(-4f, 0f)
+                path.close()
+                drawPath(path, ink(color))
+                rotate(90f)
+            }
+            Drum.MOON -> {
+                dot(0, 0, 9, color)
+                dot(4, -4, 8, ground)
             }
         }
     }
@@ -470,7 +517,7 @@ internal class LaundryView(
             spill(x + 1f, 112f, 58f, 6f, 0x180B34, 66)
             box(x + 4, 51, 52, 12, 0x23254C, 2)
             sign(machineNumbers[kind.ordinal], x + 14, 61, 10, kind.tint)
-            dot(x + 49, 57, 3, kind.tint)
+            emblem(kind, x + 46, 57, 5, kind.tint, 0x23254C)
             dot(x + 30, 90, 24, 0x343460)
             dot(x + 30, 90, 21, kind.tint)
             dot(x + 30, 90, 19, 0x121634)
@@ -537,6 +584,7 @@ internal class LaundryView(
         glint.strokeWidth = 1f
         drawLine(-19f, 64f + lift, 19f, 64f - lift, glint)
         landscape(0, 33, 16, kind)
+        emblem(kind, 13, 12, 5, kind.sky, kind.tint)
         repeat(stitches) { i -> box(-17 + i % 6 * 6, 56 - i / 6 * 5, 4, 3, kind.sky) }
     }
 

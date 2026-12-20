@@ -1,6 +1,8 @@
 package com.taigashinohara.migakeru
 
 import android.Manifest
+import android.app.AlertDialog
+import org.robolectric.shadows.ShadowAlertDialog
 import android.content.Context
 import android.os.Looper
 import android.view.View
@@ -136,7 +138,143 @@ class WholeAppRegressionTest {
         activity.completionRow().performClick()
         assertEquals(setOf("walk@$date"), completed())
         assertEquals(previous.toString(), prefs.getString("score_settled_until", null))
+        assertEquals(0, prefs.getInt("score_total", 0))
+    }
+
+    @Test
+    fun skippedIntroductionRemainsFreeAfterFourDaysAndStarterDoesNotChangeProgress() {
+        val controller = launch()
+        val activity = controller.get()
+        activity.click("スキップ")
+        assertTrue(activity.shows("0/2"))
+        controller.pause()
+        time = time.plusDays(4)
+        controller.resume()
+        idle()
+        assertEquals(1, prefs.getInt("score_total", -1))
+        repeat(2) { activity.completionRow().performClick() }
+        toggleStarter(activity)
+        assertTrue(activity.shows("2/2"))
+        assertTrue(activity.shows("今日のマイチャレンジ全完了！"))
+        controller.pause().stop().destroy()
+        assertTrue(launch().get().shows("2/2"))
+        assertFalse("open_goal@$date" in completed())
+    }
+
+    @Test
+    fun scoringOptInIsDatedAndNeverPenalizesAnIncompleteFirstWeek() {
+        val weekly = MigakeruLogic.ChallengeSchedule.Weekly(3)
+        val sunday = LocalDate.of(2026, 12, 20)
+        val monday = sunday.plusDays(1)
+        assertEquals(sunday.plusDays(7), ScoringPolicy.firstCheck(sunday, weekly))
+        assertEquals(sunday.plusDays(7), ScoringPolicy.firstCheck(monday, weekly))
+        val history = ScoringHistory(prefs)
+        history.initialize(sunday, emptyMap(), true)
+        val rule = ScoringPolicy(mapOf("walk" to weekly), mapOf("walk" to sunday.plusDays(7)))
+        prefs.edit().also { history.write(it, sunday, rule) }.apply()
+        prefs.edit().also { history.write(it, sunday.plusDays(8), ScoringPolicy(emptyMap())) }.apply()
+        fun misses(d: LocalDate) = history.on(d).misses(listOf("walk"), emptySet(), d, emptySet())
+        assertEquals(1, misses(sunday.minusDays(1)))
+        assertEquals(0, misses(sunday))
+        assertEquals(1, misses(sunday.plusDays(7)))
+        assertEquals(0, misses(sunday.plusDays(8)))
+    }
+
+    private fun currentDialog() = ShadowAlertDialog.getLatestDialog() as AlertDialog
+
+    private fun chooseOption(index: Int) {
+        val list = currentDialog().listView
+        list.performItemClick(list.adapter.getView(index, null, list), index, list.adapter.getItemId(index))
+        idle()
+    }
+
+    @Test
+    fun dailyScoringRequiresConfirmationAndCanBeStoppedWithoutRewritingYesterday() {
+        setUp()
+        val controller = launch()
+        val activity = controller.get()
+        activity.click("チャレンジを選ぶ・変える")
+        fun selectDaily(button: Int) {
+            activity.click("セット中の頻度・減点を確認")
+            chooseOption(0)
+            chooseOption(0)
+            currentDialog().getButton(button).performClick()
+            idle()
+        }
+        selectDaily(AlertDialog.BUTTON_NEGATIVE)
+        assertTrue(ScoringHistory(prefs).on(date).firstChecks.isEmpty())
+        selectDaily(AlertDialog.BUTTON_POSITIVE)
+        assertEquals(date, ScoringHistory(prefs).on(date).firstChecks["walk"])
+        fun tomorrow() {
+            controller.pause()
+            time = time.plusDays(1)
+            controller.resume()
+            idle()
+        }
+        tomorrow()
         assertEquals(-1, prefs.getInt("score_total", 0))
+        selectDaily(AlertDialog.BUTTON_NEUTRAL)
+        assertTrue(ScoringHistory(prefs).on(date).firstChecks.isEmpty())
+        tomorrow()
+        assertEquals(-1, prefs.getInt("score_total", 0))
+    }
+
+    @Test
+    fun replacementPreservesCompletedActionsAndCancelDoesNothing() {
+        setUp()
+        val set = setOf("music", "water", "neckroll", "open_goal")
+        prefs.edit().putStringSet("ch_set", set).putString("catalog_genre", "quick")
+            .putStringSet("done", set.map { "$it@$date" }.toSet()).apply()
+        val activity = launch().get()
+        activity.click("チャレンジを選ぶ・変える")
+        val records = completed()
+        fun replace(button: Int) {
+            activity.click("入れ替える")
+            chooseOption(0)
+            currentDialog().getButton(button).performClick()
+            idle()
+        }
+        replace(AlertDialog.BUTTON_NEGATIVE)
+        assertEquals(set, prefs.getStringSet("ch_set", null))
+        replace(AlertDialog.BUTTON_POSITIVE)
+        val updated = prefs.getStringSet("ch_set", null)!!
+        assertTrue("open_goal" in updated)
+        assertEquals(3, MigakeruLogic.usedSlots(updated.toList()))
+        assertEquals(1, (updated - set).size)
+        assertEquals(records, completed())
+        activity.click("鏡")
+        assertTrue(activity.shows("刺繍 2つ"))
+        assertTrue(activity.shows("肩と首を回す"))
+        assertTrue(activity.shows("水をコップ1杯飲む"))
+        activity.click("‹")
+        assertFalse(activity.shows("肩と首を回す"))
+    }
+
+    @Test
+    fun onlyRestAndStarterNeverCelebrate() {
+        setUp(challenge = "music")
+        prefs.edit().putStringSet("ch_schedules", setOf("music=weekdays:1"))
+            .putStringSet("ch_set", setOf("music", "open_goal")).apply()
+        val activity = launch().get()
+        assertTrue(activity.shows("今日はお休み"))
+        activity.completionRow().performClick()
+        idle()
+        assertFalse(activity.shows("今日のマイチャレンジ全完了！"))
+    }
+
+    @Test
+    fun migrationProtectsPreviousBalanceAndKeepsOldRulesOnlyBeforeUpgrade() {
+        setUp(start = date.minusDays(2))
+        prefs.edit().putInt("score_total", 80).putStringSet("ch_schedules", setOf("walk=weekdays:4,5,6")).apply()
+        val controller = launch()
+        assertEquals(78, prefs.getInt("score_total", 0))
+        assertTrue(controller.get().shows("更新日からお試し"))
+        controller.pause()
+        time = time.plusDays(1)
+        controller.resume()
+        idle()
+        assertEquals(78, prefs.getInt("score_total", 0))
+        assertEquals(setOf("walk=weekdays:4,5,6"), prefs.getStringSet("ch_schedules", null))
     }
 
     @Test
@@ -301,7 +439,7 @@ class WholeAppRegressionTest {
     fun starterChallengeCompletesOnOpen() {
         setUp(challenge = MigakeruLogic.OPEN_GOAL_ID)
         val activity = launch().get()
-        assertTrue(activity.shows("アプリを開いて目標を確認する"))
+        assertTrue(activity.shows("目標の確認　自動"))
         assertTrue(completed().contains("${MigakeruLogic.OPEN_GOAL_ID}@$date"))
     }
 
