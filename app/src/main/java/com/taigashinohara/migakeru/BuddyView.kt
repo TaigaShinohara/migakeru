@@ -4,141 +4,69 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.Shader
 import android.view.View
-import android.view.animation.AccelerateDecelerateInterpolator
 
-/**
- * The hot-blooded buddy (v0.4.0): a flame — not a human, not an animal.
- * Face only. Drawn with Canvas paths in a 0..100 unit space.
- * Colours stay inside the art direction: the app's single orange accent,
- * warmed up one step so the character reads friendly, not like a warning.
- * A very small scale flicker (anchored at the bottom) keeps it alive
- * without ever being noisy; it stops when the view leaves the window.
- */
-class FlameFaceView(context: Context) : View(context) {
+/** トモシ keeps the laundry open. Expressions never punish a missed day. */
+internal class FlameFaceView(context: Context, private val mood: Mood) : View(context) {
+    constructor(context: Context) : this(context, Mood.WAIT)
+    enum class Mood { WAIT, NIGHT, WELCOME, SMILE, PROUD }
 
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private var flicker: ValueAnimator? = null
-
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        pivotX = width / 2f
-        pivotY = height.toFloat()
-        flicker = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 950
-            repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.REVERSE
-            interpolator = AccelerateDecelerateInterpolator()
-            addUpdateListener {
-                val t = it.animatedValue as Float
-                scaleY = 1f + 0.035f * t
-                scaleX = 1f - 0.012f * t
-            }
-            start()
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+    private val flame = Path().apply {
+        moveTo(60f, 2f)
+        cubicTo(54f, 25f, 94f, 35f, 92f, 64f)
+        cubicTo(91f, 106f, 6f, 105f, 8f, 59f)
+        quadTo(8f, 43f, 20f, 25f)
+        quadTo(19f, 40f, 30f, 38f)
+        quadTo(34f, 14f, 60f, 2f)
+    }
+    private var blinking = false
+    private val blink = object : Runnable {
+        override fun run() {
+            blinking = !blinking && ValueAnimator.areAnimatorsEnabled()
+            invalidate()
+            if (ValueAnimator.areAnimatorsEnabled()) postDelayed(this, if (blinking) 135L else 3900L)
         }
     }
 
-    override fun onDetachedFromWindow() {
-        flicker?.cancel()
-        flicker = null
-        super.onDetachedFromWindow()
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        removeCallbacks(blink)
+        blinking = false
+        if (isVisible && ValueAnimator.areAnimatorsEnabled()) postDelayed(blink, 3900)
     }
 
-    private fun flamePath(top: Float, bottom: Float, left: Float, right: Float, tipShift: Float): Path {
-        val cx = (left + right) / 2f
-        val w = right - left
-        return Path().apply {
-            moveTo(cx + tipShift, top)
-            // Right side sweeps down into the round belly.
-            cubicTo(cx + tipShift + w * 0.30f, top + (bottom - top) * 0.22f,
-                right, top + (bottom - top) * 0.42f,
-                right, top + (bottom - top) * 0.62f)
-            cubicTo(right, top + (bottom - top) * 0.84f,
-                cx + w * 0.28f, bottom,
-                cx, bottom)
-            cubicTo(cx - w * 0.28f, bottom,
-                left, top + (bottom - top) * 0.84f,
-                left, top + (bottom - top) * 0.62f)
-            // Left side rises with one small friendly flick before the tip.
-            cubicTo(left, top + (bottom - top) * 0.46f,
-                left + w * 0.06f, top + (bottom - top) * 0.34f,
-                left + w * 0.16f, top + (bottom - top) * 0.26f)
-            cubicTo(left + w * 0.02f, top + (bottom - top) * 0.16f,
-                cx - w * 0.02f, top + (bottom - top) * 0.10f,
-                cx + tipShift, top)
-            close()
-        }
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val u = width / 100f // unit scale; view is square
-        fun x(v: Float) = v * u
-        fun y(v: Float) = v * u
-
-        // Outer flame: orange gradient, bright at the top.
-        paint.shader = LinearGradient(
-            0f, 0f, 0f, height.toFloat(),
-            Color.rgb(0xF5, 0x8C, 0x1E), Color.rgb(0xE6, 0x51, 0x00),
-            Shader.TileMode.CLAMP,
-        )
+    override fun onDraw(canvas: Canvas) = with(canvas) {
+        save()
+        scale(width / 100f, height / 100f)
         paint.style = Paint.Style.FILL
-        canvas.drawPath(flamePath(y(3f), y(97f), x(14f), x(86f), x(6f)), paint)
-
-        // Inner flame: warm cream, sitting low in the belly.
-        paint.shader = LinearGradient(
-            0f, y(48f), 0f, y(95f),
-            Color.rgb(0xFF, 0xE9, 0xB8), Color.rgb(0xFF, 0xC4, 0x6B),
-            Shader.TileMode.CLAMP,
-        )
-        canvas.drawPath(flamePath(y(46f), y(95f), x(31f), x(69f), x(3f)), paint)
-        paint.shader = null
-
-        val dark = Color.rgb(0x5D, 0x2E, 0x0C)
-
-        // Brows: thick, angled down toward the centre — determination.
-        paint.color = dark
+        paint.color = 0xFFFF7849.toInt()
+        drawPath(flame, paint)
+        paint.color = 0xFFFFDA85.toInt()
+        drawOval(15f, 38f, 85f, 90f, paint)
+        paint.color = 0xFF70EAD8.toInt()
+        drawRoundRect(25f, 85f, 75f, 95f, 5f, 5f, paint)
+        drawRoundRect(65f, 84f, 86f, 91f, 3f, 3f, paint)
+        paint.color = 0xFF292040.toInt()
+        paint.strokeWidth = 5f
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = x(5f)
-        paint.strokeCap = Paint.Cap.ROUND
-        canvas.drawLine(x(28f), y(50f), x(44f), y(56f), paint)
-        canvas.drawLine(x(72f), y(50f), x(56f), y(56f), paint)
-
-        // Eyes: dark ovals with a highlight.
-        paint.style = Paint.Style.FILL
-        canvas.drawOval(x(31f), y(60f), x(41f), y(71f), paint)
-        canvas.drawOval(x(59f), y(60f), x(69f), y(71f), paint)
-        paint.color = Color.WHITE
-        canvas.drawCircle(x(34f), y(63f), x(2.2f), paint)
-        canvas.drawCircle(x(62f), y(63f), x(2.2f), paint)
-
-        // Mouth: open smile with a small tongue.
-        paint.color = Color.rgb(0x7A, 0x2E, 0x12)
-        val mouth = Path().apply {
-            moveTo(x(40f), y(74f))
-            quadTo(x(50f), y(90f), x(60f), y(74f))
-            quadTo(x(50f), y(79f), x(40f), y(74f))
-            close()
+        repeat(2) {
+            val x = 34f + 32 * it
+            when {
+                blinking || mood == Mood.NIGHT -> drawLine(x - 4, 60f, x + 4, 60f, paint)
+                mood == Mood.PROUD || mood == Mood.SMILE -> drawArc(x - 6, 55f, x + 6, 66f, 200f, 140f, false, paint)
+                else -> drawLine(x, 55f, x, 61f, paint)
+            }
         }
-        canvas.drawPath(mouth, paint)
-        paint.color = Color.rgb(0xFF, 0x9E, 0x7A)
-        val tongue = Path().apply {
-            moveTo(x(45f), y(81.5f))
-            quadTo(x(50f), y(85.5f), x(55f), y(81.5f))
-            quadTo(x(50f), y(83.5f), x(45f), y(81.5f))
-            close()
-        }
-        canvas.drawPath(tongue, paint)
-
-        // Cheeks: soft blush keeps the heat friendly.
-        paint.color = Color.argb(80, 0xFF, 0x78, 0x5A)
-        canvas.drawCircle(x(24f), y(72f), x(6f), paint)
-        canvas.drawCircle(x(76f), y(72f), x(6f), paint)
+        if (mood == Mood.PROUD || mood == Mood.WELCOME) paint.style = Paint.Style.FILL
+        drawArc(41f, 60f, 59f, 76f, 10f, 160f, false, paint)
+        paint.color = 0xFFFF9271.toInt()
+        drawLine(23f, 68f, 29f, 68f, paint)
+        drawLine(71f, 68f, 77f, 68f, paint)
+        restore()
     }
 }
 
@@ -797,9 +725,24 @@ class ChallengeIconView(context: Context, private val itemId: String, rgb: Int) 
                 }
                 canvas.drawPath(spark, paint)
             }
-            else -> { // fallback: a plain star of effort — a filled circle dot
-                fill()
-                canvas.drawCircle(x(50f), y(50f), x(16f), paint)
+            else -> {
+                if (MigakeruLogic.isCustomId(itemId)) {
+                    // カスタム習慣は星形のスパークルで表示
+                    fill()
+                    val spark = Path().apply {
+                        moveTo(x(50f), y(10f))
+                        quadTo(x(57f), y(43f), x(90f), y(50f))
+                        quadTo(x(57f), y(57f), x(50f), y(90f))
+                        quadTo(x(43f), y(57f), x(10f), y(50f))
+                        quadTo(x(43f), y(43f), x(50f), y(10f))
+                        close()
+                    }
+                    canvas.drawPath(spark, paint)
+                } else {
+                    // fallback: a plain star of effort — a filled circle dot
+                    fill()
+                    canvas.drawCircle(x(50f), y(50f), x(16f), paint)
+                }
             }
         }
     }

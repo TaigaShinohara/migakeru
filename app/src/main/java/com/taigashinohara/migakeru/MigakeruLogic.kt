@@ -2,6 +2,8 @@ package com.taigashinohara.migakeru
 
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.ZonedDateTime
+import java.time.temporal.TemporalAdjusters
 
 /** One polish item. [pillar] is one of KARADA / MITAME / KOKORO. */
 data class Item(val id: String, val pillar: String, val label: String) {
@@ -85,8 +87,52 @@ object MigakeruLogic {
         Item("self_praise", Item.KOKORO, "自分を1つ褒める"),
     )
 
-    fun itemById(id: String): Item? =
-        CATALOG.firstOrNull { it.id == id }
+    // ---------- カスタム習慣（オリジナルチャレンジ） ----------
+
+    const val CUSTOM_ID_PREFIX = "custom_"
+    const val CUSTOM_LABEL_MAX_LENGTH = 24
+
+    data class CustomChallenge(
+        val id: String,
+        val pillar: String,
+        val label: String,
+        val points: Int,
+    ) {
+        fun toItem(): Item = Item(id, pillar, label)
+    }
+
+    fun isCustomId(id: String): Boolean = id.startsWith(CUSTOM_ID_PREFIX)
+
+    fun customColorForPillar(pillar: String): Int = when (pillar) {
+        Item.KARADA -> 0xFF7043
+        Item.MITAME -> 0xEC407A
+        else -> 0x26C6DA
+    }
+
+    fun sanitizeCustomLabel(raw: String): String =
+        raw.replace("\r", "").replace("\n", " ").trim().take(CUSTOM_LABEL_MAX_LENGTH)
+
+    fun serializeCustom(c: CustomChallenge): String {
+        val safeLabel = sanitizeCustomLabel(c.label)
+        val safePoints = c.points.coerceIn(1, 5)
+        val safePillar = if (c.pillar in setOf(Item.KARADA, Item.MITAME, Item.KOKORO)) c.pillar else Item.KARADA
+        return "${c.id}|$safePillar|$safePoints|$safeLabel"
+    }
+
+    fun parseCustom(raw: String): CustomChallenge? {
+        val parts = raw.split("|", limit = 4)
+        if (parts.size != 4) return null
+        val id = parts[0].trim()
+        val pillar = parts[1].trim()
+        val points = parts[2].toIntOrNull()?.coerceIn(1, 5) ?: return null
+        val label = sanitizeCustomLabel(parts[3])
+        if (!isCustomId(id) || id.length <= CUSTOM_ID_PREFIX.length || label.isEmpty()) return null
+        if (pillar !in setOf(Item.KARADA, Item.MITAME, Item.KOKORO)) return null
+        return CustomChallenge(id, pillar, label, points)
+    }
+
+    fun itemById(id: String, customs: List<CustomChallenge> = emptyList()): Item? =
+        CATALOG.firstOrNull { it.id == id } ?: customs.firstOrNull { it.id == id }?.toItem()
 
     /** Items the user can currently be served: base pool + unlocked reserves. */
     fun activeItems(unlocked: Set<String>): List<Item> =
@@ -133,7 +179,8 @@ object MigakeruLogic {
         "tea" to 1, "declare" to 3, "self_praise" to 2,
     )
 
-    fun pointsOf(id: String): Int = POINTS[id] ?: 1
+    fun pointsOf(id: String, customs: List<CustomChallenge> = emptyList()): Int =
+        POINTS[id] ?: customs.firstOrNull { it.id == id }?.points?.coerceIn(1, 5) ?: 1
 
     /**
      * v0.7.1: each challenge gets its own colour (0xRRGGBB) and a short
@@ -158,7 +205,8 @@ object MigakeruLogic {
         "sing" to 0xE1BEE7, "tea" to 0xA1887F, "declare" to 0xEF9A9A, "self_praise" to 0xF8BBD0,
     )
 
-    fun colorOf(id: String): Int = COLORS[id] ?: 0xD4AF37
+    fun colorOf(id: String, customs: List<CustomChallenge> = emptyList()): Int =
+        COLORS[id] ?: customs.firstOrNull { it.id == id }?.let { customColorForPillar(it.pillar) } ?: 0xD4AF37
 
     /** One cheer / benefit line per challenge, shown on its catalog card. */
     val TAGLINES: Map<String, String> = mapOf(
@@ -214,7 +262,8 @@ object MigakeruLogic {
         "self_praise" to "褒めた分だけ、自分が味方になる",
     )
 
-    fun taglineOf(id: String): String = TAGLINES[id] ?: ""
+    fun taglineOf(id: String, customs: List<CustomChallenge> = emptyList()): String =
+        TAGLINES[id] ?: if (customs.any { it.id == id } || isCustomId(id)) "自分だけのオリジナル習慣" else ""
 
     /**
      * v0.10.0: genres — cross-cutting shelves over the catalog so the
@@ -246,11 +295,8 @@ object MigakeruLogic {
         ),
         Genre(
             "health", "ヘルスケアで自動チェックできる系",
-            "歩数・体重・睡眠など、ヘルスケアの記録で測れるもの。プロフィールから連携すると自動チェック",
-            listOf(
-                "walk", "stairs", "weigh", "sleep_prep", "meditation",
-                "kintore", "squat", "pushup", "plank", "radio", "abs",
-            ),
+            "歩数・階数・体重・筋トレ・睡眠・瞑想の6項目。プロフィールから連携すると自動チェック",
+            listOf("walk", "stairs", "weigh", "sleep_prep", "meditation", "kintore"),
         ),
         Genre(
             "groom", "みためを整える系", "身だしなみと清潔感を上げるもの",
@@ -381,17 +427,88 @@ object MigakeruLogic {
         return streak
     }
 
+    /** 過去の記録を通じた自己ベスト連続日数（本人の完了のみ）。 */
+    fun longestStreak(done: Set<String>): Int {
+        val sorted = ownDone(done).mapNotNull { doneDate(it) }.toSortedSet()
+        if (sorted.isEmpty()) return 0
+        var best = 1
+        var current = 1
+        var prev: LocalDate? = null
+        for (d in sorted) {
+            if (prev != null) {
+                current = if (prev.plusDays(1) == d) current + 1 else 1
+                if (current > best) best = current
+            }
+            prev = d
+        }
+        return best
+    }
+
+    data class PillarStat(val pillar: String, val count: Int, val ratio: Float)
+
+    /** 3柱（からだ・みため・こころ）ごとの累計完了回数と比率。 */
+    fun pillarBreakdown(
+        done: Set<String>,
+        customs: List<CustomChallenge> = emptyList(),
+    ): List<PillarStat> {
+        val counts = mutableMapOf(
+            Item.KARADA to 0,
+            Item.MITAME to 0,
+            Item.KOKORO to 0,
+        )
+        for (entry in ownDone(done)) {
+            if (doneDate(entry) == null) continue
+            val id = entry.substringBeforeLast('@')
+            val item = itemById(id, customs) ?: continue
+            if (item.pillar in counts) {
+                counts[item.pillar] = (counts[item.pillar] ?: 0) + 1
+            }
+        }
+        val total = counts.values.sum()
+        return listOf(Item.KARADA, Item.MITAME, Item.KOKORO).map { p ->
+            val c = counts[p] ?: 0
+            PillarStat(p, c, if (total > 0) c.toFloat() / total.toFloat() else 0f)
+        }
+    }
+
+    /** 3柱バランスに応じたひと言コメント。 */
+    fun pillarBalanceHint(stats: List<PillarStat>): String {
+        val total = stats.sumOf { it.count }
+        if (total == 0) return "完了が増えると、3つの柱のバランスが見えてくる。"
+        val empty = stats.firstOrNull { it.count == 0 }
+        if (empty != null && total >= 3) {
+            return "「${empty.pillar}」も1つ足すと、全体の印象がさらに整うよ。"
+        }
+        val min = stats.minByOrNull { it.count }
+        val max = stats.maxByOrNull { it.count }
+        if (min != null && max != null && max.count - min.count <= 2 && min.count > 0) {
+            return "3つの柱がバランスよく積み上がってる。"
+        }
+        return "いまは「${max?.pillar ?: Item.KARADA}」が中心。自分のペースで広げていこう。"
+    }
+
+    const val DEFAULT_USER_GOAL = "自分のこと、昨日より少し好きになる。"
+    const val USER_GOAL_MAX_LENGTH = 40
+
+    fun sanitizeUserGoal(raw: String): String =
+        raw.replace("\r", "").replace("\n", " ").trim().take(USER_GOAL_MAX_LENGTH)
+
     /** Points earned from completions alone (settlement misses are not
      *  subtracted — this is the pride number, not the balance). */
-    fun earnedPoints(done: Set<String>): Int =
+    fun earnedPoints(done: Set<String>, customs: List<CustomChallenge> = emptyList()): Int =
         ownDone(done).sumOf { e ->
             val id = e.substringBeforeLast('@')
-            if (doneDate(e) != null && itemById(id) != null) pointsOf(id) else 0
+            if (doneDate(e) != null && itemById(id, customs) != null) pointsOf(id, customs) else 0
         }
 
-    fun dayEarned(setIds: List<String>, doneIds: Set<String>, bonusId: String? = null): Int {
-        val earned = setIds.toSet().intersect(doneIds).sumOf { pointsOf(it) }
-        return if (bonusId != null && bonusId !in setIds && bonusId in doneIds) earned + pointsOf(bonusId) else earned
+    fun dayEarned(
+        setIds: List<String>,
+        doneIds: Set<String>,
+        bonusId: String? = null,
+        customs: List<CustomChallenge> = emptyList(),
+    ): Int {
+        val earned = setIds.toSet().intersect(doneIds).sumOf { pointsOf(it, customs) }
+        return if (bonusId != null && bonusId !in setIds && bonusId in doneIds) earned + pointsOf(bonusId, customs) else earned
     }
 
     // ---- v0.13.0: 今日の空 — the day's reason comes from outside ----
@@ -483,12 +600,201 @@ object MigakeruLogic {
         return pool[date.dayOfYear % pool.size]
     }
 
+    // ---- 頻度設定（毎日 / 週N回 / 曜日指定）と枠外スターター ----
+
+    sealed class ChallengeSchedule {
+        object Daily : ChallengeSchedule()
+        data class Weekly(val timesPerWeek: Int) : ChallengeSchedule()
+        data class Weekdays(val days: Set<DayOfWeek>) : ChallengeSchedule()
+    }
+
+    /** デフォルト頻度：筋トレは週3回、爪・眉・靴・服のしわは週1回、その他は毎日。 */
+    val DEFAULT_SCHEDULES: Map<String, ChallengeSchedule> = mapOf(
+        "kintore" to ChallengeSchedule.Weekly(3),
+        "nails" to ChallengeSchedule.Weekly(1),
+        "brow" to ChallengeSchedule.Weekly(1),
+        "shoes" to ChallengeSchedule.Weekly(1),
+        "iron" to ChallengeSchedule.Weekly(1),
+    )
+
+    val SCHEDULE_PRESETS: List<Pair<String, ChallengeSchedule>> = listOf(
+        "毎日" to ChallengeSchedule.Daily,
+        "週1回" to ChallengeSchedule.Weekly(1),
+        "週2回" to ChallengeSchedule.Weekly(2),
+        "週3回" to ChallengeSchedule.Weekly(3),
+        "月・水・金" to ChallengeSchedule.Weekdays(setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY)),
+        "火・木・土" to ChallengeSchedule.Weekdays(setOf(DayOfWeek.TUESDAY, DayOfWeek.THURSDAY, DayOfWeek.SATURDAY)),
+        "土・日" to ChallengeSchedule.Weekdays(setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY)),
+    )
+
+    fun scheduleOf(
+        id: String,
+        overrides: Map<String, ChallengeSchedule> = emptyMap(),
+    ): ChallengeSchedule {
+        if (id == OPEN_GOAL_ID) return ChallengeSchedule.Daily
+        return overrides[id] ?: DEFAULT_SCHEDULES[id] ?: ChallengeSchedule.Daily
+    }
+
+    fun scheduleLabel(schedule: ChallengeSchedule): String = when (schedule) {
+        ChallengeSchedule.Daily -> "毎日"
+        is ChallengeSchedule.Weekly -> "週${schedule.timesPerWeek}回"
+        is ChallengeSchedule.Weekdays ->
+            schedule.days.sortedBy { it.value }
+                .joinToString("・") { "月火水木金土日"[it.value - 1].toString() }
+    }
+
+    fun serializeSchedule(schedule: ChallengeSchedule): String = when (schedule) {
+        ChallengeSchedule.Daily -> "daily"
+        is ChallengeSchedule.Weekly -> "weekly:${schedule.timesPerWeek.coerceIn(1, 6)}"
+        is ChallengeSchedule.Weekdays ->
+            "weekdays:${schedule.days.sortedBy { it.value }.joinToString(",") { it.value.toString() }}"
+    }
+
+    fun parseSchedule(raw: String?): ChallengeSchedule? {
+        if (raw.isNullOrBlank()) return null
+        if (raw == "daily") return ChallengeSchedule.Daily
+        if (raw.startsWith("weekly:")) {
+            val n = raw.substringAfter("weekly:").toIntOrNull() ?: return null
+            return ChallengeSchedule.Weekly(n.coerceIn(1, 6))
+        }
+        if (raw.startsWith("weekdays:")) {
+            val days = raw.substringAfter("weekdays:").split(",")
+                .mapNotNull { it.toIntOrNull()?.takeIf { v -> v in 1..7 }?.let(DayOfWeek::of) }
+                .toSet()
+            if (days.isNotEmpty()) return ChallengeSchedule.Weekdays(days)
+        }
+        return null
+    }
+
+    /** open_goal は枠外（スターター）。枠を消費するのは本人のチャレンジのみ。 */
+    fun usedSlots(setIds: Collection<String>): Int = ownIds(setIds).size
+
+    fun canAddToSet(id: String, setIds: Collection<String>, slots: Int): Boolean =
+        id !in setIds && (id == OPEN_GOAL_ID || usedSlots(setIds) < slots)
+
+    /** [date] が属する週（月〜日）のうち [date] までの完了回数。 */
+    fun weekCompletions(id: String, done: Set<String>, date: LocalDate): Int {
+        val monday = date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        var count = 0
+        var d = monday
+        while (!d.isAfter(date)) {
+            if ("$id@$d" in done) count++
+            d = d.plusDays(1)
+        }
+        return count
+    }
+
+    /** [date] が属する週（月〜日）のうち [date] より前の完了回数。 */
+    fun weekCompletionsBefore(id: String, done: Set<String>, date: LocalDate): Int {
+        val monday = date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        var count = 0
+        var d = monday
+        while (d.isBefore(date)) {
+            if ("$id@$d" in done) count++
+            d = d.plusDays(1)
+        }
+        return count
+    }
+
+    /** その日に必ず完了すべき対象か（毎日、または曜日指定の該当曜日）。 */
+    fun isDueOn(
+        id: String,
+        date: LocalDate,
+        schedules: Map<String, ChallengeSchedule> = emptyMap(),
+    ): Boolean {
+        if (id == OPEN_GOAL_ID) return false
+        return when (val s = scheduleOf(id, schedules)) {
+            ChallengeSchedule.Daily -> true
+            is ChallengeSchedule.Weekdays -> date.dayOfWeek in s.days
+            is ChallengeSchedule.Weekly -> false
+        }
+    }
+
+    /** 休養日（曜日指定の非対象日、または週N回で前日までに今週目標を達成済み）。 */
+    fun isRestDay(
+        id: String,
+        date: LocalDate,
+        done: Set<String>,
+        schedules: Map<String, ChallengeSchedule> = emptyMap(),
+    ): Boolean {
+        if (id == OPEN_GOAL_ID) return false
+        return when (val s = scheduleOf(id, schedules)) {
+            ChallengeSchedule.Daily -> false
+            is ChallengeSchedule.Weekdays -> date.dayOfWeek !in s.days
+            is ChallengeSchedule.Weekly -> weekCompletionsBefore(id, done, date) >= s.timesPerWeek
+        }
+    }
+
     /**
-     * The day's settlement delta: done = +points, missed = a flat −1 each,
-     * whatever the challenge (user's rule).
+     * 頻度を考慮した未完了ペナルティ件数。
+     * - open_goal（枠外スターター）は減点なし
+     * - 毎日：未完了なら1
+     * - 曜日指定：対象曜日のみ未完了で1（休養日は0）
+     * - 週N回：日曜精算時に週内完了数がN未満なら1（月〜土は0）
+     */
+    fun dayMisses(
+        setIds: List<String>,
+        doneIds: Set<String>,
+        date: LocalDate,
+        allDone: Set<String>,
+        schedules: Map<String, ChallengeSchedule> = emptyMap(),
+    ): Int = ownIds(setIds).count { id ->
+        when (val s = scheduleOf(id, schedules)) {
+            ChallengeSchedule.Daily -> id !in doneIds
+            is ChallengeSchedule.Weekdays -> date.dayOfWeek in s.days && id !in doneIds
+            is ChallengeSchedule.Weekly ->
+                date.dayOfWeek == DayOfWeek.SUNDAY && weekCompletions(id, allDone, date) < s.timesPerWeek
+        }
+    }
+
+    /**
+     * The day's settlement delta (legacy daily-only overload kept for compatibility).
      */
     fun dayDelta(setIds: List<String>, doneIds: Set<String>, bonusId: String? = null): Int =
         dayEarned(setIds, doneIds, bonusId) - setIds.count { it !in doneIds }
+
+    /** Schedule-aware settlement delta: done = +points, schedule miss = −1 each. */
+    fun dayDelta(
+        setIds: List<String>,
+        doneIds: Set<String>,
+        date: LocalDate,
+        allDone: Set<String>,
+        bonusId: String? = null,
+        schedules: Map<String, ChallengeSchedule> = emptyMap(),
+        customs: List<CustomChallenge> = emptyList(),
+    ): Int = dayEarned(setIds, doneIds, bonusId, customs) - dayMisses(setIds, doneIds, date, allDone, schedules)
+
+    // ---- リマインダー通知 ----
+
+    const val DEFAULT_REMINDER_HOUR = 21
+    const val DEFAULT_REMINDER_MINUTE = 0
+
+    /** 次回リマインダー時刻（エポックミリ秒）。当日分が未来なら当日、過ぎていれば翌日。 */
+    fun nextReminderTriggerMillis(now: ZonedDateTime, hour: Int, minute: Int): Long {
+        val h = hour.coerceIn(0, 23)
+        val m = minute.coerceIn(0, 59)
+        val candidate = now.withHour(h).withMinute(m).withSecond(0).withNano(0)
+        val target = if (candidate.isAfter(now)) candidate else candidate.plusDays(1)
+        return target.toInstant().toEpochMilli()
+    }
+
+    /** リマインダー対象となる「今日の未完了かつ休養日でない自分のチャレンジ」件数。 */
+    fun pendingReminderCount(
+        setIds: List<String>,
+        doneIds: Set<String>,
+        date: LocalDate,
+        allDone: Set<String>,
+        schedules: Map<String, ChallengeSchedule> = emptyMap(),
+    ): Int = ownIds(setIds).count { id ->
+        id !in doneIds && !isRestDay(id, date, allDone, schedules)
+    }
+
+    /** 未完了がある日だけ通知本文を返す。すべて終わっている日は null（通知しない）。 */
+    fun reminderMessage(pendingCount: Int): String? = when {
+        pendingCount <= 0 -> null
+        pendingCount == 1 -> "今日のチャレンジ、あと1件。仕上げていこう。"
+        else -> "今日のチャレンジ、あと${pendingCount}件。できる分だけでも整えていこう。"
+    }
 
     const val INITIAL_SLOTS = 3
     const val MAX_SLOTS = 6
@@ -533,6 +839,29 @@ object MigakeruLogic {
     /** Slot-unlock state, advanced once per settled day. */
     data class UnlockState(val slots: Int, val streak: Int, val pendingUnlock: Boolean)
 
+    enum class DayOutcome { ALL_DONE, REST, MISSED }
+
+    /**
+     * 精算日の評価：
+     * - 自分のチャレンジが空、または頻度上の未達あり → MISSED（連続リセット）
+     * - 対象項目あり（かつ全完了）または休養日に自主完了あり → ALL_DONE（連続+1）
+     * - 休養日で未達なし・完了なし → REST（連続を維持、リセットしない）
+     */
+    fun evaluateSettledDay(
+        setIds: List<String>,
+        doneIds: Set<String>,
+        date: LocalDate,
+        allDone: Set<String>,
+        schedules: Map<String, ChallengeSchedule> = emptyMap(),
+    ): DayOutcome {
+        val own = ownIds(setIds)
+        if (own.isEmpty()) return DayOutcome.MISSED
+        if (dayMisses(own, doneIds, date, allDone, schedules) > 0) return DayOutcome.MISSED
+        val hasDue = own.any { isDueOn(it, date, schedules) }
+        val didAnyOwn = own.any { it in doneIds }
+        return if (hasDue || didAnyOwn) DayOutcome.ALL_DONE else DayOutcome.REST
+    }
+
     /**
      * Advance the unlock state by one settled day. An all-done day grows
      * the streak; any miss resets it. Reaching the streak target with a
@@ -547,6 +876,12 @@ object MigakeruLogic {
             streak >= UNLOCK_STREAK_DAYS -> state.copy(streak = 0)
             else -> state.copy(streak = streak)
         }
+    }
+
+    fun applySettledDay(state: UnlockState, outcome: DayOutcome): UnlockState = when (outcome) {
+        DayOutcome.ALL_DONE -> applySettledDay(state, true)
+        DayOutcome.REST -> state
+        DayOutcome.MISSED -> applySettledDay(state, false)
     }
 
     /** Next locked reserve of a pillar (the graduation reward), if any. */
@@ -687,7 +1022,7 @@ object MigakeruLogic {
     private val GREETINGS_MORNING = listOf(
         "おはよう！今日も整えていこう！",
         "おはよう。まずは1つからでいい。",
-        "おはよう！深呼吸して、始めよう。",
+        "おはよう。お店の灯りをつけたよ。",
     )
     private val GREETINGS_MIDDAY = listOf(
         "こんにちは！調子はどうだい？",
@@ -701,21 +1036,21 @@ object MigakeruLogic {
     )
     private val GREETINGS_NIGHT = listOf(
         "夜だな。無理せずいこう。おつかれさま！",
-        "夜は静かに。できる分だけでいい。",
+        "夜の店番は任せて。ゆっくり休んでね。",
         "遅くまでおつかれさま。今日はここまででも十分。",
     )
     private val LINES_SOME_DONE = listOf(
-        "いいぞ、進んでる。",
+        "窓の向こうに、海が見えたよ。",
         "その調子。あとは急がなくていい。",
         "できた分だけ、ちゃんと積み上がってる。",
     )
     private val LINES_ALL_DONE = listOf(
         "全部できた！今日はもう十分だ。",
         "全部完了。よく整えたね！",
-        "完璧だ。その調子でいこう。",
+        "全部完了！看板も金色だよ。",
     )
     private val LINES_RETURN = listOf(
-        "おかえり。待ってたよ。",
+        "おかえり。灯りをつけて待ってたよ。",
         "久しぶり。今日もここからでいい。",
         "戻ってきてくれて嬉しいよ。",
     )

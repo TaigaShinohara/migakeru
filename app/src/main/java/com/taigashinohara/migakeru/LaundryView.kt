@@ -3,6 +3,7 @@ package com.taigashinohara.migakeru
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Bitmap
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
@@ -10,6 +11,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.view.View
+import android.os.SystemClock
 import android.widget.Button
 import android.widget.FrameLayout
 import androidx.core.graphics.withSave
@@ -22,10 +24,27 @@ internal enum class Drum(val pillar: String, val tint: Int, val sea: String, val
     companion object {
         fun forPillar(pillar: String) = entries.first { it.pillar == pillar }
 
-        fun counts(ids: Set<String>): Map<Drum, Int> =
+        fun counts(ids: Set<String>, customs: List<MigakeruLogic.CustomChallenge> = emptyList()): Map<Drum, Int> =
             ids.asSequence().filterNot { it == MigakeruLogic.OPEN_GOAL_ID }
-                .mapNotNull { id -> MigakeruLogic.itemById(id)?.let { forPillar(it.pillar) } }
+                .mapNotNull { id -> MigakeruLogic.itemById(id, customs)?.let { forPillar(it.pillar) } }
                 .groupingBy { it }.eachCount()
+    }
+}
+
+internal data class LaundrySky(
+    val hour: Int = 5,
+    val minute: Int = 0,
+    val forecast: MigakeruLogic.DaySky? = null,
+) {
+    val snow = forecast?.code in listOf(71, 73, 75, 77, 85, 86)
+    val rain = !snow && forecast?.let { MigakeruLogic.skyKind(it) } == MigakeruLogic.SkyKind.RAIN
+    val wind = (forecast?.windMaxKmh ?: 0.0) >= 36
+    val colors = when {
+        rain || snow -> 0x242849 to 0x7396B4
+        hour in 5..8 -> 0x49397A to 0xFFB794
+        hour in 9..15 -> 0x20548B to 0x8AE6E1
+        hour in 16..18 -> 0x572C74 to 0xFF8567
+        else -> 0x101337 to 0x494388
     }
 }
 
@@ -33,16 +52,49 @@ internal enum class Drum(val pillar: String, val tint: Int, val sea: String, val
 internal class LaundryShop(
     context: Context,
     counts: Map<Drum, Int>,
+    val sky: LaundrySky = LaundrySky(),
+    complete: Boolean = false,
     open: (Drum) -> Unit,
 ) : FrameLayout(context) {
-    constructor(context: Context) : this(context, emptyMap(), {})
+    constructor(context: Context) : this(context, emptyMap(), open = {})
 
-    private val shop = LaundryView(context, LaundryView.Place.SHOP, counts)
+    private val shop = LaundryView(context, LaundryView.Place.SHOP, counts, sky = sky, complete = complete)
     private val buttons = Drum.entries.map { kind ->
         Button(context).apply {
             contentDescription = "${kind.pillar}の窓、今日${counts.getOrDefault(kind, 0)}件。中を見る"
             setBackgroundResource(android.R.drawable.list_selector_background)
             setOnClickListener { open(kind) }
+        }
+    }
+
+    fun minute(value: Int) {
+        shop.minute = value
+        shop.invalidate()
+    }
+
+    fun sendLight(host: FrameLayout, drum: Drum, x: Int, y: Int) {
+        val button = buttons[drum.ordinal]
+        button.post {
+            if (!button.isAttachedToWindow) return@post
+            val origin = IntArray(2)
+            val end = IntArray(2)
+            host.getLocationInWindow(origin)
+            button.getLocationInWindow(end)
+            val radius = (resources.displayMetrics.density * 7).toInt()
+            val spark = View(context).apply {
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(drum.tint or 0xff000000.toInt())
+                }
+                layout(0, 0, radius * 2, radius * 2)
+                translationX = (x - origin[0] - radius).toFloat()
+                translationY = (y - origin[1] - radius).toFloat()
+            }
+            host.overlay.add(spark)
+            spark.animate().translationX(end[0] + button.width / 2f - origin[0] - radius)
+                .translationY(end[1] + button.height / 2f - origin[1] - radius)
+                .scaleX(.45f).scaleY(.45f).setDuration(850)
+                .withEndAction { host.overlay.remove(spark) }.start()
         }
     }
 
@@ -68,31 +120,24 @@ internal class LaundryView(
     private val place: Place,
     private val counts: Map<Drum, Int> = emptyMap(),
     private val drum: Drum = Drum.MOON,
+    private val sky: LaundrySky = LaundrySky(),
+    private val complete: Boolean = false,
 ) : View(context) {
     constructor(context: Context) : this(context, Place.SHOP)
 
     enum class Place(val units: Int) { SHOP(150), SEA(268), ROOF(156) }
 
+    var minute = sky.minute
     private var tide = 0f
-    private var animator: ValueAnimator? = null
+    private var phase = 0f
+    private var visible = false
+    private val tick = Runnable { invalidate() }
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
-        if (place != Place.SEA) return
-        animator?.cancel()
-        animator = null
-        if (isVisible && ValueAnimator.areAnimatorsEnabled()) {
-            animator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 2000
-                repeatMode = ValueAnimator.REVERSE
-                repeatCount = ValueAnimator.INFINITE
-                addUpdateListener {
-                    tide = it.animatedFraction
-                    invalidate()
-                }
-                start()
-            }
-        }
+        visible = isVisible
+        removeCallbacks(tick)
+        if (visible) invalidate()
     }
 
     private val brush = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -100,15 +145,33 @@ internal class LaundryView(
         textAlign = Paint.Align.CENTER
     }
     private val skyGradient = run {
-        val roof = place == Place.ROOF
+        val colors = if (place == Place.SEA) 0x101337 to 0x494388 else sky.colors
         LinearGradient(
             0f, 0f, 0f, place.units.toFloat(),
-            if (roof) 0xff302660.toInt() else 0xff101337.toInt(),
-            if (roof) 0xffffa381.toInt() else 0xff494388.toInt(), Shader.TileMode.CLAMP,
+            colors.first or 0xff000000.toInt(),
+            colors.second or 0xff000000.toInt(), Shader.TileMode.CLAMP,
         )
     }
     private val path = Path()
     private val bounds = RectF()
+
+    // Cache the hundreds of tiny windows at their native pixel-art resolution.
+    private val city = if (place == Place.SEA) null else {
+        val roof = place == Place.ROOF
+        Bitmap.createBitmap(360, place.units, Bitmap.Config.ARGB_8888).also { bitmap ->
+            with(Canvas(bitmap)) {
+                repeat(21) { i ->
+                    val y = (if (roof) 115 else 68) - i * 29 % 40
+                    box(i * 18, y, 17, 86, 0x272551)
+                    box(i * 18 + 4, y - 5, 7, 6, 0x272551)
+                    repeat(20) { j ->
+                        box(i * 18 + 3 + j % 3 * 5, y + 5 + j / 3 * 8, 2, 4,
+                            if ((j * 7 + i) % 9 == 0) 0xFFBC83 else 0x45457A)
+                    }
+                }
+            }
+        }
+    }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
@@ -135,6 +198,12 @@ internal class LaundryView(
     }
 
     override fun onDraw(canvas: Canvas) = with(canvas) {
+        removeCallbacks(tick)
+        if (visible && ValueAnimator.areAnimatorsEnabled()) {
+            phase = SystemClock.uptimeMillis().rem(6000L) / 6000f
+            tide = 1f - kotlin.math.abs(phase * 2 - 1f)
+            postDelayed(tick, if (place == Place.SEA || sky.rain || sky.snow) 83L else 160L)
+        }
         val s = height.toFloat() / place.units
         save()
         translate((width - 360 * s) / 2, 0f)
@@ -147,7 +216,7 @@ internal class LaundryView(
         brush.shader = skyGradient
         drawRect(bounds, brush)
         brush.shader = null
-        repeat(53) { i -> box(i * 73 % 360, i * i * 17 % 120, 1 + i % 2, 1, 0xFFE5BC) }
+        if (place == Place.SEA || sky.hour !in 7..16) repeat(53) { i -> box(i * 73 % 360, i * i * 17 % 120, 1 + i % 2, 1, 0xFFE5BC) }
         if (place == Place.SEA) {
             dot(180, 134, 126, 0x0F102D)
             dot(180, 134, 122, drum.tint)
@@ -156,17 +225,20 @@ internal class LaundryView(
             landscape(180, 134, 100, drum)
             box(278, 110, 21, 48, 0xFFE7B9, 6)
         } else {
-            if (roof) dot(286, 48, 21, 0xFFE1A3)
-            repeat(21) { i ->
-                val y = (if (roof) 115 else 68) - i * 29 % 40
-                box(i * 18, y, 17, 86, 0x272551)
-                box(i * 18 + 4, y - 5, 7, 6, 0x272551)
-                repeat(20) { j ->
-                    box(i * 18 + 3 + j % 3 * 5, y + 5 + j / 3 * 8, 2, 4,
-                        if ((j * 7 + i) % 9 == 0) 0xFFBC83 else 0x45457A)
+            if (!sky.rain && !sky.snow) {
+                dot(286, if (roof) 48 else 17, if (roof) 21 else 11, 0xFFE1A3)
+                if (sky.hour !in 6..17) dot(292, if (roof) 42 else 13, if (roof) 18 else 9, sky.colors.first)
+            }
+            city?.let { drawBitmap(it, 0f, 0f, null) }
+            if (roof) clothesline() else shop()
+            if (sky.rain || sky.snow) repeat(88) { i ->
+                val x = i * 83 % 360
+                val y = ((i * 47 + phase * (if (sky.snow) 300 else 900)) % 150).toInt()
+                if (roof || x < 42 || x > 319 || y < 32 && x !in 85..241) {
+                    if (sky.snow) dot(x, y, 1 + i % 2, 0xE3F8FF)
+                    else drawLine(x.toFloat(), y.toFloat(), x - 3f, y + 8f, ink(0xA5BBE1))
                 }
             }
-            if (roof) clothesline() else shop()
         }
         restore()
     }
@@ -244,18 +316,51 @@ internal class LaundryView(
 
     private fun Canvas.shop() {
         box(0, 121, 360, 30, 0x101431)
+        val neon = if (complete) 0xFFCA74 else 0x80F6EA
+        // Warm exhaust, clock, extractor and a bench under the awning.
+        repeat(4) { i ->
+            val rise = ((phase * 64 + i * 8) % 32).toInt()
+            dot(60 + rise / 2, 31 - rise, 2 + rise / 6, 0xB4C5EA)
+        }
+        box(49, 25, 20, 10, 0x37356B)
         box(43, 34, 274, 92, 0x151537)
         box(49, 43, 262, 76, 0x535589)
         box(38, 33, 284, 8, 0x26234E)
-        box(38, 38, 284, 3, 0x80F6EA)
+        box(38, 38, 284, 3, neon)
+        dot(260, 20, 12, 0x242043)
+        dot(260, 20, 10, 0xFFF1CE)
+        withSave {
+            rotate((sky.hour % 12 + minute / 60f) * 30, 260f, 20f)
+            box(259, 14, 2, 7, 0x26234E)
+        }
+        withSave {
+            rotate(minute * 6f, 260f, 20f)
+            box(259, 12, 2, 9, 0xC74458)
+        }
+        dot(314, 24, 10, 0x26234E)
+        withSave {
+            rotate(phase * 720, 314f, 24f)
+            repeat(4) {
+                box(314, 16, 3, 7, 0xA6B7D4, 1)
+                rotate(90f, 314f, 24f)
+            }
+        }
         box(85, 6, 156, 30, 0xFF86AC, 6)
         box(87, 8, 152, 26, 0x181535, 5)
-        sign("M I G A K E R U", 163, 26, 14, 0xFF9BBF)
+        sign("M I G A K E R U", 163, 26, 14, if (complete) neon else 0xFF9BBF)
         box(252, 47, 54, 72, 0x162040)
         box(256, 51, 46, 65, 0x265674)
         box(277, 51, 4, 65, 0x192855)
         box(259, 65, 40, 17, 0x111633)
-        sign("OPEN", 279, 77, 11, 0x8FFFF1)
+        sign(if (complete) "DONE" else "OPEN", 279, 77, 11, neon)
+        box(262, 101, 41, 5, 0xFFA177, 2)
+        box(266, 106, 3, 12, 0x191839)
+        box(296, 106, 3, 12, 0x191839)
+        dot(282, 94, 7, 0xFF753E)
+        dot(282, 96, 5, 0xFFE095)
+        dot(280, 95, 1, 0x26234E)
+        dot(284, 95, 1, 0x26234E)
+        box(280, 85, 4, 6, 0xFF753E, 2)
         box(31, 121, 294, 3, 0x807BA9)
         for (kind in Drum.entries) {
             val x = 56 + kind.ordinal * 65
@@ -268,21 +373,32 @@ internal class LaundryView(
             dot(x + 30, 90, 24, 0x343460)
             dot(x + 30, 90, 21, kind.tint)
             dot(x + 30, 90, 19, 0x121634)
-            if (active) landscape(x + 30, 90, 19, kind)
+            if (active) {
+                landscape(x + 30, 90, 19, kind)
+                withSave {
+                    rotate(phase * 360, x + 30f, 90f)
+                    repeat(3) {
+                        dot(x + 30, 68, 2, 0xFFFAEC)
+                        rotate(120f, x + 30f, 90f)
+                    }
+                }
+                repeat(if (complete) 8 else 3) { j ->
+                    val y = ((phase * 96 + j * 17) % 48).toInt()
+                    dot(x + 6 + j * 13 % 46, 109 - y, 1 + j % 2, 0xD2FDFF)
+                }
+            }
             else drawArc(x + 16f, 76f, x + 44f, 104f, 180f, 88f, true, ink(0x464E80))
-            repeat(5) { j -> box(x + (j * 13 % 22), 127 + j * 5, 43 - j * 7, 1, c) }
-        }
-        repeat(47) { i ->
-            val x = i * 83 % 360
-            val y = i * i * 11 % 119
-            if (x < 42 || x > 319) drawLine(x.toFloat(), y.toFloat(), x - 3f, y + 9f, ink(0x7777B7))
+            repeat(if (sky.rain) 8 else 4) { j ->
+                box(x + j * 13 % 18 + (tide * j).toInt(), 127 + j * 3, 40 - j * 4, 1, c)
+            }
         }
     }
 
     private fun Canvas.clothesline() {
         box(0, 136, 360, 20, 0x1D1D43)
         box(0, 133, 360, 3, 0xFFBE91)
-        for (x in listOf(25, 331)) box(x, 17, 4, 121, 0x191833)
+        box(25, 17, 4, 121, 0x191833)
+        box(331, 17, 4, 121, 0x191833)
         path.reset()
         path.moveTo(27f, 25f)
         path.quadTo(180f, 58f, 333f, 25f)
@@ -295,7 +411,7 @@ internal class LaundryView(
             val n = counts.getOrDefault(kind, 0)
             withSave {
                 translate(87f + kind.ordinal * 93, if (kind == Drum.STAR) 41f else 35f)
-                rotate(7f - kind.ordinal * 7)
+                rotate(7f - kind.ordinal * 7 + (tide - .5f) * (if (sky.wind) 18 else 4))
                 if (n > 0) {
                     box(-21, 0, 42, 68, kind.tint, 2)
                     box(-36, 3, 72, 21, kind.tint, 5)

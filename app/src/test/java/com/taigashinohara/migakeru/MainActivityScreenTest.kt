@@ -177,7 +177,10 @@ class MainActivityScreenTest {
             assertTrue("progress text wider than its view", progress.width >= needed.toInt())
             val dateView = allViews(root).filterIsInstance<TextView>().first { it.text.contains("月") && it.text.contains("日（") }
             val dateRight = IntArray(2).also { dateView.getLocationOnScreen(it) }[0] + dateView.width
-            assertTrue("date overlaps progress", dateRight <= IntArray(2).also { progress.getLocationOnScreen(it) }[0] + 1)
+            val dateBottom = IntArray(2).also { dateView.getLocationOnScreen(it) }[1] + dateView.height
+            val progressAt = IntArray(2).also { progress.getLocationOnScreen(it) }
+            assertTrue("date clipped", dateRight <= root.width)
+            assertTrue("date overlaps progress", dateRight <= progressAt[0] + 1 || dateBottom <= progressAt[1])
             shot(activity, "today_large_font")
         } finally {
             RuntimeEnvironment.setFontScale(1.0f)
@@ -415,6 +418,7 @@ class MainActivityScreenTest {
             MigakeruLogic.DaySky(61, 18.0, 10.0, 2.0, 80, 12.0),
         )
         val activity = launch(obDone = true)
+        assertTrue(allViews(activity.window.decorView).filterIsInstance<LaundryShop>().single().sky.rain)
         assertNonBlank(activity, "今日の空", "雨・18℃", "室内でできるやつを置いといたよ。")
         val root = activity.window.decorView
         val addBtn = allViews(root).filterIsInstance<Button>()
@@ -425,6 +429,19 @@ class MainActivityScreenTest {
         assertNonBlank(activity, "空のおすすめ", "おすすめは、今日の分に入ってるよ。")
         val bonus = prefs.getStringSet("sky_bonus", emptySet()) ?: emptySet()
         assertTrue("bonus not stored: $bonus", bonus.any { it.endsWith("@$today") })
+    }
+
+    @Test
+    fun permissionDeniedHidesCachedForecastFromTheShop() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).denyPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        val prefs = app.getSharedPreferences("migakeru", Context.MODE_PRIVATE)
+        prefs.edit().putBoolean("sky_enabled", true).apply()
+        SkyWeather.writeCache(prefs, fixedTime.toLocalDate(), MigakeruLogic.DaySky(73, 2.0, -1.0, 0.0, 90, 10.0))
+        val activity = launch(obDone = true)
+        val shop = allViews(activity.window.decorView).filterIsInstance<LaundryShop>().single()
+        assertTrue(shop.sky.forecast == null)
+        assertNonBlank(activity, "マイチャレンジ")
     }
 
     /** v0.13.0: settlement folds a done sky bonus in as pure gain and a
