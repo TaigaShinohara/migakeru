@@ -284,7 +284,7 @@ class MainActivityScreenTest {
     @Test
     fun todayScreen_rendersNonBlank() {
         val activity = launch(obDone = true)
-        // v0.15.0: the slim bar shows the total as a bare number.
+        // The slim bar reports only today’s earned points.
         assertNonBlank(activity, "マイチャレンジ", "からだ", "pt")
     }
 
@@ -641,12 +641,32 @@ class MainActivityScreenTest {
         assertNonBlank(activity, "何度でも、新しい自分を着ていこう")
     }
 
-    /** Skip and "あとで試す" both land on 今日 with three gentle tasks. */
     @Test
-    fun skip_landsOnTodayWithThreeGentleTasks() {
+    @Config(qualifiers = "w320dp-h569dp")
+    fun compactTodayKeepsFirstActionAboveNavigation() {
+        RuntimeEnvironment.setFontScale(2.0f)
+        try {
+            val activity = launch(obDone = false)
+            clickTab(activity, "スキップ")
+            val root = activity.window.decorView
+            settle(root)
+            val row = allViews(root).first { it.contentDescription?.startsWith("未完了：") == true }
+            val nav = allViews(root).filterIsInstance<Button>().first { it.text == "今日" }
+            fun y(v: View) = IntArray(2).also { v.getLocationOnScreen(it) }[1]
+            assertTrue(row.height > 0 && y(row) >= 0 && y(row) + row.height <= y(nav))
+            assertEquals(1, allViews(root).filterIsInstance<Button>().count { it.text == "窓をのぞく" })
+            shot(activity, "compact_today")
+        } finally {
+            RuntimeEnvironment.setFontScale(1f)
+        }
+    }
+
+    /** Skip and あとで試す land on 今日 with two actions and the separate goal check. */
+    @Test
+    fun skip_landsOnTodayWithTwoActionsAndGoal() {
         val activity = launch(obDone = false)
         clickTab(activity, "スキップ")
-        assertNonBlank(activity, "マイチャレンジ", "水をコップ1杯飲む", "好きな曲を1曲聴く", "アプリを開いて目標を確認する")
+        assertNonBlank(activity, "マイチャレンジ", "水をコップ1杯飲む", "好きな曲を1曲聴く", "目標の確認　自動")
         assertTrue(
             "catalog must not be the landing screen",
             texts(activity.window.decorView).none { it.contains("‹ 今日にもどる") },
