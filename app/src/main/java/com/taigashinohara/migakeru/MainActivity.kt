@@ -90,7 +90,6 @@ class MainActivity : Activity() {
     private var openGuide = -1
     /** Profile keeps the on-device AI controls folded until asked. */
     private var aiDetailsOpen = false
-    private var celebrateAllDone = false
 
     // v0.11.0: Health Connect auto-check plumbing.
     private val hcScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -529,9 +528,9 @@ class MainActivity : Activity() {
         doneSet().filter { it.startsWith("$itemId@") }
             .mapNotNull { runCatching { LocalDate.parse(it.substringAfter("@"), dateFmt) }.getOrNull() }
 
-    private fun completionsOn(date: LocalDate): Set<String> {
+    private fun completionsOn(date: LocalDate, records: Set<String> = doneSet()): Set<String> {
         val suffix = "@${date.format(dateFmt)}"
-        return doneSet().filter { it.endsWith(suffix) }.map { it.substringBeforeLast('@') }.toSet()
+        return records.filter { it.endsWith(suffix) }.map { it.substringBeforeLast('@') }.toSet()
     }
 
     /** Ever-graduated item ids — the permanent badge record （鏡画面）. */
@@ -1856,15 +1855,6 @@ class MainActivity : Activity() {
         return panel
     }
 
-    private fun recordFeedback(row: View, light: Boolean) {
-        val start = IntArray(2)
-        row.getLocationInWindow(start)
-        showScreen(0)
-        if (light && ValueAnimator.areAnimatorsEnabled()) {
-            shop?.sendLight(content, selectedDrum, start[0] + dp(32), start[1] + row.height / 2)
-        }
-    }
-
     private fun todayScreen(): ScrollView {
         val today = today()
         // v0.7.0: the day is no longer served — it is the user's own set.
@@ -1873,72 +1863,16 @@ class MainActivity : Activity() {
         val items = setIds.mapNotNull { MigakeruLogic.itemById(it, customs) }
         val allDone = doneSet()
         val schedules = challengeSchedules()
-        val doneToday = items.count { isDone(it.id, today) }
         val ownSetIds = MigakeruLogic.ownIds(setIds)
+        // Rest days depend on weekdays and prior days only. Changes to schedules
+        // and the date still rebuild the page through showScreen.
         val activeOwnIds = ownSetIds.filter { !MigakeruLogic.isRestDay(it, today, allDone, schedules) }
-        val buddyDone = if (activeOwnIds.isNotEmpty()) activeOwnIds.count { isDone(it, today) }
-            else ownSetIds.count { isDone(it, today) }
-        val buddyTotal = if (activeOwnIds.isNotEmpty()) activeOwnIds.size else ownSetIds.size
+        val buddyIds = activeOwnIds.ifEmpty { ownSetIds }
+        val lastActive = lastActiveBefore(today)
+        val bonusId = skyBonusFor(today)
+        val history = historicalChallenges()
         return scrollPage { page ->
-            // v0.4.0: hot-blooded buddy at the top-right; bubble on its left.
-            // v0.6.0 (U4): the bubble reacts to the day's state; v0.7.0: a
-            // slot unlock one all-done day away joins the reactions.
-            val ownDone = buddyDone
-            val ownTotal = buddyTotal
-            val lastActive = lastActiveBefore(today)
-            // v0.16.0: when the on-device AI has already written a line
-            // for this exact state of the day, it speaks; otherwise the
-            // rule-based line shows and the AI is asked in the
-            // background (below, once the points are known).
             val scene = laundrySky()
-            val aiKey = "tomoshi|$today|$ownDone/$ownTotal|${scene.hour / 6}|${scene.forecast?.code}"
-            val greeting = aiEngine.cachedLine(aiKey) ?: MigakeruLogic.buddyLine(
-                now().hour,
-                today,
-                // v0.15.1: the auto-completed starter is not progress.
-                ownDone,
-                ownTotal,
-                lastActive,
-                unlockStreak() == MigakeruLogic.UNLOCK_STREAK_DAYS - 1 &&
-                    slotCount() < MigakeruLogic.MAX_SLOTS && ownSetIds.isNotEmpty(),
-            )
-            // v0.15.0: the header is one slim bar — the buddy's line
-            // and the points share it, so the todo starts almost
-            // immediately. The total already includes today: what he
-            // earned this morning is inside the number, not beside it.
-            val earnedToday = MigakeruLogic.dayEarned(setIds, completionsOn(today), skyBonusFor(today), customs)
-            // v0.16.0: ask the on-device AI for a line in the
-            // background — once per state of the day per process. If
-            // it answers, the bar re-renders with its line; if not,
-            // nothing changes. The screen never waits for it.
-            if (aiEngine.cachedLine(aiKey) == null && buddyAiAttempted.add(aiKey)) {
-                val skySummary = scene.forecast?.let { sky ->
-                    val kind = when (MigakeruLogic.skyKind(sky)) {
-                        MigakeruLogic.SkyKind.RAIN -> "雨"
-                        MigakeruLogic.SkyKind.HOT -> "暑い"
-                        MigakeruLogic.SkyKind.COLD -> "寒い"
-                        MigakeruLogic.SkyKind.UV -> "日差しが強い"
-                        MigakeruLogic.SkyKind.WINDY -> "風が強い"
-                        MigakeruLogic.SkyKind.CLEAR -> "晴れ"
-                        else -> "穏やか"
-                    }
-                    "$kind・最高${sky.tempMax.toInt()}℃"
-                }
-                val facts = BuddyFacts(
-                    hour = now().hour,
-                    doneToday = ownDone,
-                    totalToday = ownTotal,
-                    streak = MigakeruLogic.currentStreak(doneSet(), today),
-                    earnedToday = earnedToday,
-                    skySummary = skySummary,
-                    returnedAfterGap = lastActive != null && !lastActive.isAfter(today.minusDays(3)),
-                )
-                buddyAiJob?.cancel()
-                buddyAiJob = aiScope.launch {
-                    val line = runCatching { aiEngine.tryLine(aiKey, facts) }.getOrNull()
-                    if (line != null && currentTab == 0) showScreen(0)
-                }
-            }
             // At a large font scale the points column would leave the line
             // only ~8 characters, forcing mid-phrase breaks, so the points
             // drop below the line instead of sitting beside it.
@@ -1948,7 +1882,6 @@ class MainActivity : Activity() {
                 gravity = if (largeText) Gravity.NO_GRAVITY else Gravity.CENTER_VERTICAL
                 background = card()
                 setPadding(dp(10), dp(8), dp(14), dp(8))
-                contentDescription = "応援キャラの挨拶：$greeting"
             }
             val buddyRow = if (largeText) {
                 LinearLayout(this).apply {
@@ -1956,17 +1889,10 @@ class MainActivity : Activity() {
                     gravity = Gravity.CENTER_VERTICAL
                 }.also { topBar.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)) }
             } else topBar
-            val complete = activeOwnIds.isNotEmpty() && activeOwnIds.all { isDone(it, today) }
-            val mood = when {
-                complete -> FlameFaceView.Mood.PROUD
-                ownDone > 0 -> FlameFaceView.Mood.SMILE
-                lastActive != null && lastActive < today.minusDays(1) -> FlameFaceView.Mood.WELCOME
-                now().hour !in 6..21 -> FlameFaceView.Mood.NIGHT
-                else -> FlameFaceView.Mood.WAIT
-            }
-            buddyRow.addView(FlameFaceView(this, mood), LinearLayout.LayoutParams(dp(40), dp(40)))
+            val face = FlameFaceView(this).apply { hour = scene.hour }
+            buddyRow.addView(face, LinearLayout.LayoutParams(dp(40), dp(40)))
             // label() already breaks at phrases and balances the lines.
-            val buddyText = label(greeting, 15f, ink, bold = true, sentence = true)
+            val buddyText = label("", 15f, ink, bold = true, sentence = true)
             // CJK fonts already carry generous line height; a fixed small
             // extra (not a multiplier) keeps a 1.6x font from ballooning.
             buddyText.setLineSpacing(dp(2).toFloat(), 1f)
@@ -1976,21 +1902,22 @@ class MainActivity : Activity() {
                 orientation = if (largeText && resources.configuration.screenWidthDp >= 360) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
                 gravity = if (largeText) Gravity.END or Gravity.BOTTOM else Gravity.NO_GRAVITY
             }
-            val totalText = label("${scoreTotal() + earnedToday} pt", 20f, ink, bold = true)
+            val totalText = label("", 20f, ink, bold = true)
             totalText.gravity = Gravity.END
             scoreTexts.addView(totalText)
-            val todayPtsText = label("今日 +$earnedToday", 13f, goldText, bold = true)
+            val todayPtsText = label("", 13f, goldText, bold = true)
             todayPtsText.gravity = Gravity.END
             if (largeText) todayPtsText.setPadding(dp(10), 0, 0, 0)
             scoreTexts.addView(todayPtsText)
             if (largeText) {
                 topBar.addView(scoreTexts, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             } else topBar.addView(scoreTexts)
-            val counts = Drum.counts(completionsOn(today), historicalChallenges())
-            page.addView(LaundryShop(this, counts, scene, complete) { drum ->
+            val storefront = LaundryShop(this, emptyMap(), scene) { drum ->
                 selectedDrum = drum
                 showScreen(7)
-            }.also { shop = it }, fullLp(0))
+            }
+            shop = storefront
+            page.addView(storefront, fullLp(0))
             page.addView(topBar, fullLp(6))
 
             // The heading stays alone on its line (the title may wrap at a
@@ -2017,14 +1944,9 @@ class MainActivity : Activity() {
                 subRow.setPadding(0, 0, 0, 0)
                 subRow.addView(dateText)
             } else subRow.addView(dateText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            if (items.isNotEmpty()) {
-                val dots = (1..items.size).joinToString("") { if (it <= doneToday) "●" else "○" }
-                val progress = label("$dots $doneToday/${items.size}", 13f, goldText, bold = true)
-                progress.setPadding(dp(10), 0, 0, 0)
-                // The dots are decoration: TalkBack reads the sentence.
-                progress.contentDescription = "${items.size}件中${doneToday}件完了"
-                subRow.addView(progress)
-            }
+            val progress = label("", 13f, goldText, bold = true)
+            progress.setPadding(dp(10), 0, 0, 0)
+            if (items.isNotEmpty()) subRow.addView(progress)
             page.addView(subRow, fullLp(0))
 
             if (items.isEmpty()) {
@@ -2068,74 +1990,139 @@ class MainActivity : Activity() {
                 page.addView(intro, fullLp(16))
             }
 
-            items.forEach { item ->
-                val done = isDone(item.id, today)
+            val banner = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = card(done = true)
+                (background as GradientDrawable).setStroke(dp(2), mint)
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+            }
+            banner.addView(
+                ChallengeIconView(this, "ui_sparkle", 0xFFD54F),
+                LinearLayout.LayoutParams(dp(36), dp(36)),
+            )
+            val bannerTexts = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), 0, 0, 0)
+            }
+            bannerTexts.addView(label("今日のマイチャレンジ全完了！", 15f, goldText, bold = true))
+            bannerTexts.addView(label("この積み重ねが、鏡の自分を変えていく。", 13f, subOnGlass, sentence = true))
+            banner.addView(bannerTexts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            banner.visibility = View.GONE
+            var currentKey = ""
+            fun setGreeting(line: String) {
+                if (buddyText.text != line) buddyText.text = line
+                topBar.contentDescription = "応援キャラの挨拶：$line"
+            }
+
+            fun updateSummary(records: Set<String>) {
+                val doneIds = completionsOn(today, records)
+                val ownDone = buddyIds.count { it in doneIds }
+                val ownTotal = buddyIds.size
+                val complete = activeOwnIds.isNotEmpty() && ownDone == ownTotal
+                val aiKey = "tomoshi|$today|$ownDone/$ownTotal|${scene.hour / 6}|${scene.forecast?.code}"
+                val cached = aiEngine.cachedLine(aiKey)
+                val greeting = cached ?: MigakeruLogic.buddyLine(
+                    now().hour,
+                    today,
+                    // v0.15.1: the auto-completed starter is not progress.
+                    ownDone,
+                    ownTotal,
+                    lastActive,
+                    unlockStreak() == MigakeruLogic.UNLOCK_STREAK_DAYS - 1 &&
+                        slotCount() < MigakeruLogic.MAX_SLOTS && ownSetIds.isNotEmpty(),
+                )
+                val earnedToday = MigakeruLogic.dayEarned(setIds, doneIds, bonusId, customs)
+                currentKey = aiKey
+                setGreeting(greeting)
+                // v0.16.0: ask the on-device AI for a line in the
+                // background — once per state of the day per process. If
+                // it answers, the bar re-renders with its line; if not,
+                // nothing changes. The screen never waits for it.
+                if (cached == null && buddyAiAttempted.add(aiKey)) {
+                    val skySummary = scene.forecast?.let { sky ->
+                        val kind = when (MigakeruLogic.skyKind(sky)) {
+                            MigakeruLogic.SkyKind.RAIN -> "雨"
+                            MigakeruLogic.SkyKind.HOT -> "暑い"
+                            MigakeruLogic.SkyKind.COLD -> "寒い"
+                            MigakeruLogic.SkyKind.UV -> "日差しが強い"
+                            MigakeruLogic.SkyKind.WINDY -> "風が強い"
+                            MigakeruLogic.SkyKind.CLEAR -> "晴れ"
+                            else -> "穏やか"
+                        }
+                        "$kind・最高${sky.tempMax.toInt()}℃"
+                    }
+                    val facts = BuddyFacts(
+                        hour = now().hour,
+                        doneToday = ownDone,
+                        totalToday = ownTotal,
+                        streak = MigakeruLogic.currentStreak(records, today),
+                        earnedToday = earnedToday,
+                        skySummary = skySummary,
+                        returnedAfterGap = lastActive != null && !lastActive.isAfter(today.minusDays(3)),
+                    )
+                    buddyAiJob?.cancel()
+                    buddyAiJob = aiScope.launch {
+                        val line = runCatching { aiEngine.tryLine(aiKey, facts) }.getOrNull()
+                        if (line != null && currentKey == aiKey && shop === storefront) setGreeting(line)
+                    }
+                }
+                val mood = when {
+                    complete -> FlameFaceView.Mood.PROUD
+                    ownDone > 0 -> FlameFaceView.Mood.SMILE
+                    lastActive != null && lastActive < today.minusDays(1) -> FlameFaceView.Mood.WELCOME
+                    scene.hour !in 5..22 -> FlameFaceView.Mood.NIGHT
+                    else -> FlameFaceView.Mood.WAIT
+                }
+                face.mood = mood
+                val total = "${scoreTotal() + earnedToday} pt"
+                if (totalText.text != total) totalText.text = total
+                val earned = "今日 +$earnedToday"
+                if (todayPtsText.text != earned) todayPtsText.text = earned
+                storefront.update(Drum.counts(doneIds, history), mood)
+                val count = items.count { it.id in doneIds }
+                val dots = "●".repeat(count) + "○".repeat(items.size - count)
+                val status = "$dots $count/${items.size}"
+                if (progress.text != status) {
+                    progress.text = status
+                    progress.contentDescription = "${items.size}件中${count}件完了"
+                }
+                banner.visibility = if (complete) View.VISIBLE else View.GONE
+            }
+
+            fun addChallenge(item: Item, bonus: Boolean = false) {
                 val isStarter = item.id == MigakeruLogic.OPEN_GOAL_ID
                 val schedule = MigakeruLogic.scheduleOf(item.id, schedules)
-                val restDay = MigakeruLogic.isRestDay(item.id, today, allDone, schedules)
+                val restDay = !bonus && MigakeruLogic.isRestDay(item.id, today, allDone, schedules)
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    background = card(done)
-                    // v0.15.0: slimmer rows — the list is the screen.
-                    setPadding(dp(16), dp(12), dp(16), dp(12))
-                    contentDescription = if (done) "完了：${item.label}" else "未完了：${item.label}"
+                    val vertical = dp(if (bonus) 16 else 12)
+                    setPadding(dp(16), vertical, dp(16), vertical)
                 }
                 val mark = TextView(this).apply {
-                    text = if (done) "✓" else ""
                     textSize = 15f
                     gravity = Gravity.CENTER
                     setTextColor(navy)
-                    if (done) typeface = Typeface.DEFAULT_BOLD
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        if (done) setColor(orange) else setStroke(dp(2), Color.argb(170, 0x83, 0xC7, 0xED))
-                    }
-                    layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+                    typeface = Typeface.DEFAULT_BOLD
                 }
-                row.addView(mark)
-                // v0.7.1: the challenge's own icon rides along on 今日 too.
-                val icon = ChallengeIconView(this, item.id, Drum.forPillar(item.pillar).tint)
-                icon.layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply {
-                    setMargins(dp(10), 0, 0, 0)
+                row.addView(mark, LinearLayout.LayoutParams(dp(32), dp(32)))
+                if (!largeText) {
+                    val icon = ChallengeIconView(this, item.id, Drum.forPillar(item.pillar).tint)
+                    row.addView(icon, LinearLayout.LayoutParams(dp(38), dp(38)).apply { leftMargin = dp(10) })
                 }
-                if (!largeText) row.addView(icon)
                 val texts = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(dp(12), 0, 0, 0)
                 }
+                if (bonus) texts.addView(label("空のおすすめ", 13f, goldText, bold = true))
                 val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                 chipRow.addView(pillarChip(item.pillar))
                 chipRow.addView(label("　${MigakeruLogic.pointsOf(item.id, customs)} pt", 13f, goldText, bold = true))
-                val metaBadges = mutableListOf<String>()
-                when {
-                    isStarter -> Unit
-                    schedule is MigakeruLogic.ChallengeSchedule.Weekly -> {
-                        val wDone = MigakeruLogic.weekCompletions(item.id, allDone, today)
-                        val text = if (wDone >= schedule.timesPerWeek && !done) "今週クリア"
-                            else "週$wDone/${schedule.timesPerWeek}"
-                        metaBadges += text
-                    }
-                    schedule is MigakeruLogic.ChallengeSchedule.Weekdays -> {
-                        val text = if (restDay && !done) "休養日" else MigakeruLogic.scheduleLabel(schedule)
-                        metaBadges += text
-                    }
-                }
-                if (done && isAutoDone(item.id, today)) {
-                    metaBadges += "⌚ 自動チェック"
-                }
-                // v0.15.0: done must read at a glance, not only by the mark.
-                if (done) {
-                    metaBadges += "完了"
-                }
                 texts.addView(chipRow)
-                if (metaBadges.isNotEmpty()) {
-                    val meta = metaBadges.joinToString("　")
-                    val separate = largeText || resources.configuration.screenWidthDp < 380 || meta.length > 4
-                    val target = if (separate) texts else chipRow
-                    target.addView(label(if (separate) meta else "　$meta", 13f, if (done) goldText else subOnGlass, bold = done))
-                }
-                texts.addView(label(item.label, 17f, if (done || restDay) subOnGlass else ink, bold = true))
+                val badge = label("", 13f, subOnGlass)
+                val name = label(item.label, 17f, ink, bold = true, balance = bonus)
+                texts.addView(name)
                 if (isStarter) {
                     texts.addView(label("自動・枠外。服は増えません", 13f, subOnGlass))
                     texts.addView(label("目標：${userGoal()}", 13f, goldText).apply {
@@ -2143,121 +2130,80 @@ class MainActivity : Activity() {
                     })
                 }
                 row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                pressable(row)
-                row.setOnClickListener {
-                    if (!isCurrentDate(today)) return@setOnClickListener
-                    val wasDone = isDone(item.id, today)
-                    val wasAllOwnDone = activeOwnIds.isNotEmpty() && activeOwnIds.all { isDone(it, today) }
-                    setDone(item.id, today, !wasDone)
-                    if (wasDone) {
-                        Toast.makeText(this, "「${item.label}」の完了を取り消したよ", Toast.LENGTH_SHORT).show()
-                    } else {
-                        // v0.6.0 (U5): a completion must answer back — the
-                        // haptic lands here and the buddy's line changes to
-                        // a reaction on the re-render; clearing the whole
-                        // set gets its own small celebration.
-                        haptic(row, true)
-                        if (!isStarter) selectedDrum = Drum.forPillar(item.pillar)
-                        val nowAllOwnDone = activeOwnIds.isNotEmpty() && activeOwnIds.all { isDone(it, today) }
-                        if (nowAllOwnDone && !wasAllOwnDone) {
-                            celebrateAllDone = true
-                            Toast.makeText(this, "全完了！今日の自分をしっかり磨いたね", Toast.LENGTH_SHORT).show()
-                        } else if (items.isNotEmpty() && items.all { isDone(it.id, today) }) {
-                            Toast.makeText(this, "全部できたよ", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    recordFeedback(row, !wasDone && !isStarter)
-                }
-                page.addView(row, fullLp(8))
-            }
 
-            // v0.13.0: the sky bonus row — same tap-to-complete feel as
-            // the set, but it lives outside the set: no slot, no settle
-            // miss, and its points ride along when it is done.
-            val bonusItem = skyBonusFor(today)?.takeUnless { it in setIds }?.let { MigakeruLogic.itemById(it) }
-            if (bonusItem != null) {
-                val done = isDone(bonusItem.id, today)
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = card(done)
-                    setPadding(dp(16), dp(16), dp(16), dp(16))
-                    contentDescription = if (done) "完了：${bonusItem.label}" else "未完了：${bonusItem.label}"
-                }
-                val mark = TextView(this).apply {
-                    text = if (done) "✓" else ""
-                    textSize = 15f
-                    gravity = Gravity.CENTER
-                    setTextColor(navy)
-                    if (done) typeface = Typeface.DEFAULT_BOLD
-                    background = GradientDrawable().apply {
+                fun bind(records: Set<String>) {
+                    val done = "${item.id}@$today" in records
+                    row.contentDescription = if (done) "完了：${item.label}" else "未完了：${item.label}"
+                    row.background = card(done)
+                    mark.text = if (done) "✓" else ""
+                    mark.background = GradientDrawable().apply {
                         shape = GradientDrawable.OVAL
                         if (done) setColor(orange) else setStroke(dp(2), Color.argb(170, 0x83, 0xC7, 0xED))
                     }
-                    layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+                    name.setTextColor(if (done || restDay) subOnGlass else ink)
+                    val meta = buildList {
+                        when {
+                            isStarter || bonus -> Unit
+                            schedule is MigakeruLogic.ChallengeSchedule.Weekly -> {
+                                val n = MigakeruLogic.weekCompletions(item.id, records, today)
+                                add(if (n >= schedule.timesPerWeek && !done) "今週クリア" else "週$n/${schedule.timesPerWeek}")
+                            }
+                            schedule is MigakeruLogic.ChallengeSchedule.Weekdays ->
+                                add(if (restDay && !done) "休養日" else MigakeruLogic.scheduleLabel(schedule))
+                        }
+                        if (done && isAutoDone(item.id, today)) add("⌚ 自動チェック")
+                        if (done) add("完了")
+                    }.joinToString("　")
+                    val separate = largeText || resources.configuration.screenWidthDp < 380 || meta.length > 4
+                    val target = if (separate) texts else chipRow
+                    if (badge.parent !== target) {
+                        (badge.parent as? LinearLayout)?.removeView(badge)
+                        target.addView(badge, if (separate) 1 else -1)
+                    }
+                    badge.visibility = if (meta.isEmpty()) View.GONE else View.VISIBLE
+                    badge.text = if (separate) meta else "　$meta"
+                    badge.setTextColor(if (done) goldText else subOnGlass)
+                    badge.typeface = if (done) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 }
-                row.addView(mark)
-                val icon = ChallengeIconView(this, bonusItem.id, Drum.forPillar(bonusItem.pillar).tint)
-                icon.layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply {
-                    setMargins(dp(10), 0, 0, 0)
-                }
-                if (!largeText) row.addView(icon)
-                val texts = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(12), 0, 0, 0)
-                }
-                val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                chipRow.addView(pillarChip(bonusItem.pillar))
-                texts.addView(label("空のおすすめ", 13f, goldText, bold = true))
-                chipRow.addView(label("　${MigakeruLogic.pointsOf(bonusItem.id)} pt", 13f, goldText, bold = true))
-                texts.addView(chipRow)
-                texts.addView(label(bonusItem.label, 17f, if (done) subOnGlass else ink, bold = true, balance = true))
-                row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+                bind(allDone)
                 pressable(row)
                 row.setOnClickListener {
-                    if (!isCurrentDate(today)) return@setOnClickListener
-                    val wasDone = isDone(bonusItem.id, today)
-                    setDone(bonusItem.id, today, !wasDone)
-                    if (wasDone) {
-                        Toast.makeText(this, "「${bonusItem.label}」の完了を取り消したよ", Toast.LENGTH_SHORT).show()
-                    } else {
-                        haptic(row, true)
-                        selectedDrum = Drum.forPillar(bonusItem.pillar)
+                    if (shop !== storefront || !isCurrentDate(today)) return@setOnClickListener
+                    val done = !isDone(item.id, today)
+                    val wasComplete = banner.visibility == View.VISIBLE
+                    setDone(item.id, today, done)
+                    val records = doneSet()
+                    bind(records)
+                    updateSummary(records)
+                    if (!done) {
+                        Toast.makeText(this, "「${item.label}」の完了を取り消したよ", Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
+                    haptic(row, true)
+                    if (!isStarter) {
+                        selectedDrum = Drum.forPillar(item.pillar)
+                        if (ValueAnimator.areAnimatorsEnabled()) {
+                            val start = IntArray(2)
+                            mark.getLocationInWindow(start)
+                            storefront.sendLight(content, selectedDrum, start[0] + mark.width / 2, start[1] + mark.height / 2)
+                        }
+                    }
+                    if (!wasComplete && banner.visibility == View.VISIBLE) {
+                        bounce(topBar)
+                        banner.post { if (banner.isShown) bounce(banner) }
+                        Toast.makeText(this, "全完了！今日の自分をしっかり磨いたね", Toast.LENGTH_SHORT).show()
+                    } else if (bonus) {
                         Toast.makeText(this, "空のおすすめ、できたね", Toast.LENGTH_SHORT).show()
                     }
-                    recordFeedback(row, !wasDone)
                 }
-                page.addView(row, fullLp(16))
+                page.addView(row, fullLp(if (bonus) 16 else 8))
             }
 
-            if (complete) {
-                val banner = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = card(done = true)
-                    (background as GradientDrawable).setStroke(dp(2), mint)
-                    setPadding(dp(16), dp(14), dp(16), dp(14))
-                }
-                banner.addView(
-                    ChallengeIconView(this, "ui_sparkle", 0xFFD54F),
-                    LinearLayout.LayoutParams(dp(36), dp(36)),
-                )
-                val bannerTexts = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(12), 0, 0, 0)
-                }
-                bannerTexts.addView(label("今日のマイチャレンジ全完了！", 15f, goldText, bold = true))
-                bannerTexts.addView(label("この積み重ねが、鏡の自分を変えていく。", 13f, subOnGlass, sentence = true))
-                banner.addView(bannerTexts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                page.addView(banner, fullLp(16))
-                if (celebrateAllDone) {
-                    celebrateAllDone = false
-                    banner.post {
-                        bounce(topBar)
-                        bounce(banner)
-                    }
-                }
-            }
+            items.forEach { addChallenge(it) }
+            bonusId?.takeUnless { it in setIds }?.let { MigakeruLogic.itemById(it) }?.let { addChallenge(it, bonus = true) }
+            page.addView(banner, fullLp(16))
+            updateSummary(allDone)
 
             // v0.7.0: a freshly unlocked slot is celebrated here, with the
             // way into the catalog one tap away.
@@ -3485,7 +3431,6 @@ class MainActivity : Activity() {
                     weekOffset = 0
                     roofDaysAgo = 0
                     selectedDrum = Drum.MOON
-                    celebrateAllDone = false
                     openGuide = -1
                     currentTab = 0
                     mainShown = false

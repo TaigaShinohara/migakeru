@@ -499,6 +499,51 @@ class WholeAppRegressionTest {
     }
 
     @Test
+    fun togglingInPlaceKeepsWindowAndRowWhileUpdatingProgressAndFace() {
+        setUp(challenge = "skin")
+        val activity = launch().get()
+        val root = activity.window.decorView
+        val shop = views(root).filterIsInstance<LaundryShop>().single()
+        val face = views(root).filterIsInstance<FlameFaceView>().single()
+        val window = views(shop).first { it.contentDescription?.startsWith("みための窓") == true }
+        val row = activity.completionRow()
+        repeat(3) {
+            assertTrue(row.performClick())
+            idle()
+            assertTrue(row.isShown && shop.isShown && face.isShown)
+            assertTrue(window.contentDescription.contains("今日1件"))
+            assertTrue(row.contentDescription.startsWith("完了："))
+            assertTrue(activity.shows("今日 +${MigakeruLogic.pointsOf("skin")}"))
+            assertTrue(activity.shows("今日のマイチャレンジ全完了！"))
+            assertEquals(FlameFaceView.Mood.PROUD, face.mood)
+            assertTrue(row.performClick())
+            idle()
+            assertTrue(activity.completionRow() === row)
+            assertTrue(window.contentDescription.contains("今日0件"))
+            assertTrue(activity.shows("今日 +0"))
+            assertFalse(activity.shows("今日のマイチャレンジ全完了！"))
+            assertFalse(face.mood == FlameFaceView.Mood.PROUD)
+            assertFalse("skin@$date" in completed())
+        }
+    }
+
+    @Test
+    fun weeklyBadgeChangesWithoutReplacingOtherRows() {
+        setUp(challenge = "kintore")
+        prefs.edit().putStringSet("ch_set", setOf("skin", "kintore")).apply()
+        val activity = launch().get()
+        val rows = views(activity.window.decorView).filter { it.contentDescription?.startsWith("未完了：") == true }.toList()
+        val workout = rows.single { it.contentDescription.contains("筋トレ") }
+        assertTrue(workout.performClick())
+        idle()
+        assertTrue(activity.shows("週1/3"))
+        assertTrue(rows.all { it.isShown })
+        assertTrue(workout.performClick())
+        idle()
+        assertTrue(activity.shows("週0/3"))
+    }
+
+    @Test
     fun allActiveDoneBannerAndMirrorPillarBalanceRender() {
         setUp(challenge = "skin")
         prefs.edit().putStringSet("done", setOf("skin@$date", "walk@${date.minusDays(1)}")).apply()

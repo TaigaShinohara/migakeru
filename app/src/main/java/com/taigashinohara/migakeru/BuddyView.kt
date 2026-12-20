@@ -8,21 +8,23 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.view.View
+import androidx.core.graphics.withScale
+import com.taigashinohara.migakeru.FlameFaceView.Mood
 
 /** トモシ keeps the laundry open. Expressions never punish a missed day. */
-internal class FlameFaceView(context: Context, private val mood: Mood) : View(context) {
+internal class FlameFaceView(context: Context, mood: Mood) : View(context) {
     constructor(context: Context) : this(context, Mood.WAIT)
+    var mood = mood
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
     enum class Mood { WAIT, NIGHT, WELCOME, SMILE, PROUD }
 
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
-    private val flame = Path().apply {
-        moveTo(60f, 2f)
-        cubicTo(54f, 25f, 94f, 35f, 92f, 64f)
-        cubicTo(91f, 106f, 6f, 105f, 8f, 59f)
-        quadTo(8f, 43f, 20f, 25f)
-        quadTo(19f, 40f, 30f, 38f)
-        quadTo(34f, 14f, 60f, 2f)
-    }
+    private val portrait = Tomoshi()
+    var hour = 12
     private var blinking = false
     private val blink = object : Runnable {
         override fun run() {
@@ -39,9 +41,42 @@ internal class FlameFaceView(context: Context, private val mood: Mood) : View(co
         if (isVisible && ValueAnimator.areAnimatorsEnabled()) postDelayed(blink, 3900)
     }
 
-    override fun onDraw(canvas: Canvas) = with(canvas) {
+    override fun onDraw(canvas: Canvas) {
+        canvas.withScale(width / 100f, height / 100f) {
+            portrait.draw(this, mood, Tomoshi.activity(hour, mood), if (blinking) 1f else 0f, blinking)
+        }
+    }
+}
+
+/** One silhouette and scarf for the counter, the bench and the boat. */
+internal class Tomoshi {
+    enum class Activity { TEA, BOOK, WAVE, NAP, CHEER, SAIL }
+
+    companion object {
+        fun activity(hour: Int, mood: Mood) = when {
+            mood == Mood.PROUD -> Activity.CHEER
+            mood == Mood.WELCOME || mood == Mood.SMILE -> Activity.WAVE
+            hour in 5..10 -> Activity.TEA
+            hour in 11..16 -> Activity.BOOK
+            hour in 17..22 -> Activity.WAVE
+            else -> Activity.NAP
+        }
+    }
+
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+    private val flame = Path().apply {
+        moveTo(60f, 2f)
+        cubicTo(54f, 25f, 94f, 35f, 92f, 64f)
+        cubicTo(91f, 106f, 6f, 105f, 8f, 59f)
+        quadTo(8f, 43f, 20f, 25f)
+        quadTo(19f, 40f, 30f, 38f)
+        quadTo(34f, 14f, 60f, 2f)
+    }
+
+    fun draw(canvas: Canvas, mood: Mood, action: Activity, motion: Float, blinking: Boolean) = with(canvas) {
         save()
-        scale(width / 100f, height / 100f)
+        if (action == Activity.NAP) rotate(10f + motion * 5f, 50f, 85f)
+        if (action == Activity.CHEER) translate(0f, -motion * 3)
         paint.style = Paint.Style.FILL
         paint.color = 0xFFFF7849.toInt()
         drawPath(flame, paint)
@@ -56,7 +91,7 @@ internal class FlameFaceView(context: Context, private val mood: Mood) : View(co
         repeat(2) {
             val x = 34f + 32 * it
             when {
-                blinking || mood == Mood.NIGHT -> drawLine(x - 4, 60f, x + 4, 60f, paint)
+                blinking || action == Activity.NAP -> drawLine(x - 4, 60f, x + 4, 60f, paint)
                 mood == Mood.PROUD || mood == Mood.SMILE -> drawArc(x - 6, 55f, x + 6, 66f, 200f, 140f, false, paint)
                 else -> drawLine(x, 55f, x, 61f, paint)
             }
@@ -66,6 +101,35 @@ internal class FlameFaceView(context: Context, private val mood: Mood) : View(co
         paint.color = 0xFFFF9271.toInt()
         drawLine(23f, 68f, 29f, 68f, paint)
         drawLine(71f, 68f, 77f, 68f, paint)
+        paint.style = Paint.Style.FILL
+        paint.color = 0xFFFFD688.toInt()
+        when (action) {
+            Activity.TEA -> {
+                val y = 75f - 8f * motion
+                drawCircle(67f, y + 8, 7f, paint)
+                paint.color = 0xFFFFF3D5.toInt()
+                drawRoundRect(39f, y, 64f, y + 17, 5f, 5f, paint)
+                paint.color = 0xFF924949.toInt()
+                drawOval(41f, y, 62f, y + 5, paint)
+            }
+            Activity.BOOK -> {
+                paint.color = 0xFFFFF3D5.toInt()
+                drawRoundRect(24f, 73f, 76f, 94f, 3f, 3f, paint)
+                paint.color = 0xFF4461A6.toInt()
+                drawRoundRect(22f, 77f, 49f, 97f, 2f, 2f, paint)
+                drawRoundRect(51f, 77f, 78f, 97f, 2f, 2f, paint)
+                paint.color = 0xFFFFD688.toInt()
+                drawCircle(23f, 84f, 5f, paint)
+                drawCircle(77f, 84f, 5f, paint)
+                drawCircle(64f, 86f, 5f, paint)
+            }
+            Activity.CHEER, Activity.WAVE -> {
+                val y = 51f - motion * 13
+                drawOval(85f, y, 99f, y + 20, paint)
+                if (action == Activity.CHEER) drawOval(1f, y, 15f, y + 20, paint)
+            }
+            Activity.NAP, Activity.SAIL -> Unit
+        }
         restore()
     }
 }
