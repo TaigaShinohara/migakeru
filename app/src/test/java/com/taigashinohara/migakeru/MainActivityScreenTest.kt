@@ -198,6 +198,46 @@ class MainActivityScreenTest {
     }
 
     @Test
+    fun shopKeeperFollowsTheClockAndPrioritizesAchievements() {
+        val waiting = FlameFaceView.Mood.WAIT
+        assertEquals(Tomoshi.Activity.NAP, Tomoshi.activity(4, waiting))
+        assertEquals(Tomoshi.Activity.TEA, Tomoshi.activity(5, waiting))
+        assertEquals(Tomoshi.Activity.BOOK, Tomoshi.activity(11, waiting))
+        assertEquals(Tomoshi.Activity.WAVE, Tomoshi.activity(17, waiting))
+        assertEquals(Tomoshi.Activity.NAP, Tomoshi.activity(23, waiting))
+        assertEquals(Tomoshi.Activity.CHEER, Tomoshi.activity(23, FlameFaceView.Mood.PROUD))
+        assertEquals(Tomoshi.Activity.WAVE, Tomoshi.activity(8, FlameFaceView.Mood.WELCOME))
+    }
+
+    @Test
+    fun tomoshiAcrossTheDayAndAllDone() {
+        seedPrefs(obDone = true, introDone = true)
+        AiClients.factory = { UnavailableAiClient }
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+        val activity = controller.get()
+        var time = fixedTime.withHour(7)
+        activity.now = { time }
+        controller.setup()
+        val root = activity.window.decorView
+        settle(root)
+        shot(activity, "tomoshi_morning")
+        for ((hour, name) in listOf(18 to "tomoshi_evening", 23 to "tomoshi_night")) {
+            controller.pause()
+            time = fixedTime.withHour(hour)
+            controller.resume()
+            settle(root)
+            assertEquals(hour, allViews(root).filterIsInstance<LaundryShop>().single().sky.hour)
+            shot(activity, name)
+        }
+        val rows = allViews(root).filter { it.isClickable && it.contentDescription?.startsWith("未完了：") == true }
+        assertTrue(rows.isNotEmpty())
+        rows.forEach { it.performClick() }
+        settle(root)
+        assertEquals(FlameFaceView.Mood.PROUD, allViews(root).filterIsInstance<FlameFaceView>().single().mood)
+        shot(activity, "tomoshi_all_done")
+    }
+
+    @Test
     fun washingMachine_opensItsOwnSceneAndRestoresIt() {
         val activity = launch(obDone = true)
         val machine = allViews(activity.window.decorView).filterIsInstance<Button>()
@@ -429,6 +469,18 @@ class MainActivityScreenTest {
         assertNonBlank(activity, "空のおすすめ", "おすすめは、今日の分に入ってるよ。")
         val bonus = prefs.getStringSet("sky_bonus", emptySet()) ?: emptySet()
         assertTrue("bonus not stored: $bonus", bonus.any { it.endsWith("@$today") })
+        val key = bonus.single { it.endsWith("@$today") }
+        val item = MigakeruLogic.itemById(key.substringBefore("@"))!!
+        val row = allViews(root).single { it.contentDescription == "未完了：${item.label}" }
+        val drum = allViews(root).single { it.contentDescription?.startsWith("${item.pillar}の窓") == true }
+        row.performClick()
+        settle(root)
+        assertTrue(drum.isShown && drum.contentDescription.contains("今日1件"))
+        assertTrue(row.contentDescription == "完了：${item.label}")
+        row.performClick()
+        settle(root)
+        assertTrue(drum.contentDescription.contains("今日0件"))
+        assertTrue(key !in prefs.getStringSet("done", emptySet()).orEmpty())
     }
 
     @Test
