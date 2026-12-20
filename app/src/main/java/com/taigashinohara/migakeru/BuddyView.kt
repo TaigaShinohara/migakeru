@@ -755,6 +755,20 @@ class ChallengeIconView(context: Context, private val itemId: String, rgb: Int) 
                 star.close()
                 canvas.drawPath(star, paint)
             }
+            "ui_locker" -> {
+                stroke(5f)
+                canvas.drawRoundRect(rect(27f, 15f, 73f, 85f), x(4f), y(4f), paint)
+                for (v in listOf(27f, 36f)) canvas.drawLine(x(40f), y(v), x(60f), y(v), paint)
+                canvas.drawLine(x(38f), y(53f), x(38f), y(62f), paint)
+            }
+            "ui_dispenser" -> {
+                stroke(5f)
+                canvas.drawRoundRect(rect(24f, 16f, 76f, 84f), x(4f), y(4f), paint)
+                canvas.drawLine(x(24f), y(51f), x(76f), y(51f), paint)
+                canvas.drawLine(x(37f), y(71f), x(63f), y(71f), paint)
+                fill()
+                for (v in listOf(33f, 46f, 59f)) canvas.drawRect(rect(v, 28f, v + 8f, 44f), paint)
+            }
             "ui_target" -> { // concentric rings with a bullseye
                 stroke(6.5f)
                 canvas.drawCircle(x(50f), y(50f), x(30f), paint)
@@ -820,9 +834,9 @@ class BubbleTailView(context: Context) : View(context) {
 }
 
 /**
- * v0.12.0: the accumulation chart. Top: a gold mountain — cumulative
+ * v0.12.0: the accumulation chart. Top: a mint mountain — cumulative
  * completions over the last 30 days, filled so growth is visible at a
- * glance. Bottom: daily bars for the last 14 days, today in bright gold.
+ * glance. Bottom: daily bars for the last 14 days, today in bright mint.
  * The normalisation keeps a plateau high (a flat spell sits proud, not
  * dead) while any growth in the window still reads as a climb.
  */
@@ -836,16 +850,16 @@ class AccumulationChartView(
     private fun dpF(v: Float) = v * density
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x40FFC107
+        color = 0x404AD9D4
         style = Paint.Style.FILL
     }
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFFFC107.toInt()
+        color = 0xFF80F1DF.toInt()
         style = Paint.Style.STROKE
         strokeWidth = 2f * density
         strokeJoin = Paint.Join.ROUND
     }
-    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFC107.toInt() }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF80F1DF.toInt() }
     private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val basePaint = Paint().apply {
         color = 0x33FFFFFF
@@ -894,7 +908,7 @@ class AccumulationChartView(
             val bh = if (v == 0) dpF(2f) else maxOf(dpF(3f), maxBarH * v / maxD)
             val center = slot * i + slot / 2
             val half = minOf(slot * 0.3f, dpF(7f))
-            barPaint.color = if (i == daily.lastIndex) 0xFFFFC107.toInt() else 0xFF8A6D1F.toInt()
+            barPaint.color = if (i == daily.lastIndex) 0xFF80F1DF.toInt() else 0xFF7F94C1.toInt()
             canvas.drawRoundRect(center - half, baseY - bh, center + half, baseY, dpF(3f), dpF(3f), barPaint)
         }
         canvas.drawLine(0f, baseY, w, baseY, basePaint)

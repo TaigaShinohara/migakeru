@@ -58,59 +58,21 @@ import kotlin.coroutines.resume
 import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 
-/**
- * Migakeru v0.6.0 — UX review v0.5.1 fixes (docs/UX_REVIEW_v0.5.1.md):
- * U1 graduation proposals can never drain a pillar (last 2 stay), U2 a
- * reserve item unlocks with each graduation and a graduated item rests
- * 60 days before quietly returning, so the pool never thins for good,
- * U3 least-recently-picked selection for every pillar (even rotation),
- * U4 the buddy reacts to the day's state, U5 completions answer back
- * (haptic + the buddy's line, a toast on the third).
- * v0.5.0 — design overhaul to 黒×金×炎 design A (user's pick from
- * the 6-variant board, 2026-11-22): black base, dark glass cards with gold
- * edges, gold selected-tab pill, flame orange kept as the point colour
- * (buddy, primary buttons, completion marks). Simple Glass material rules
- * stay; the navy base and light glass of v0.1.2–v0.4.x are retired.
- * v0.4.0 — hot-blooded flame buddy at the top-right of the today
- * screen, with a speech bubble that shows a time-of-day greeting
- * (BuddyView.kt; greetings only for now).
- * v0.2.0 — strict UX review fixes K1–K5 (docs/UX_REVIEW_v0.1.2.md):
- * graduation threshold 5/21d (reachable), graduation signal on the today
- * screen, mirror week navigation + past journals, first-run intro card,
- * and a swap button that names its target and destination.
- * v0.1.2 — Simple Glass applied (docs/GLASS_REVIEW_v0.1.1.md).
- * Tokens (v0.5.0, ART_DIRECTION v0.2):
- * - Base: near-black gradient (#121216 -> #070708) + 2 blurred lights
- *   (gold top-left, flame bottom-right; ART_DIRECTION caps lights at 2).
- * - Reading glass on cards (dark side): white 14% -> 10%, gold edge 40%
- *   (done cards: warm wash + gold edge 59%). Main text #F4F1E8, on-card
- *   sub #D8CFC2 (Simple Glass canonical dark sub), on-base sub #A79E8A.
- * - Chips and the selected tab are gold; completion marks and primary
- *   buttons stay flame orange — gold decorates, flame acts.
- * - Input surface: dark glass, focus edge turns orange.
- * - Type scale: 26 / 17 / 15 / 13 only. Line spacing 1.6.
- * - Spacing scale: 4 / 8 / 12 / 16 / 24 / 32 (screen side margin 20 per quality.md).
- * - Press feedback: views dip to alpha .82 while touched.
- * Known limits (plain Views): no backdrop blur; the system dialog is not glass.
- */
+/** 夜明けのランドリー。画面の挿絵は保存済みの記録から毎回再構成する。 */
 class MainActivity : Activity() {
-
-    // v0.5.0 palette — 黒×金×炎, design A (user's pick, 2026-11-22):
-    // black base, dark glass with gold edges, flame orange as the point
-    // colour. Variable names keep their old roles (ink = main text on
-    // glass, paleBlue = sub text on the base) so call sites stay put.
-    private val navy = Color.rgb(0x07, 0x07, 0x08)
-    private val navyLight = Color.rgb(0x12, 0x12, 0x16)
-    private val orange = Color.rgb(0xE6, 0x51, 0x00)
-    private val orangeHi = Color.rgb(0xEB, 0x6A, 0x1F)
-    private val orangeLo = Color.rgb(0xDC, 0x4E, 0x00)
-    private val gold = Color.rgb(0xD4, 0xAF, 0x37)
-    private val goldHi = Color.rgb(0xF5, 0xD6, 0x7B)
-    private val goldText = Color.rgb(0xE9, 0xC7, 0x66)
-    private val goldDark = Color.rgb(0x17, 0x11, 0x06)
-    private val ink = Color.rgb(0xF4, 0xF1, 0xE8)
-    private val subOnGlass = Color.rgb(0xD8, 0xCF, 0xC2)
-    private val paleBlue = Color.rgb(0xA7, 0x9E, 0x8A)
+    private var selectedDrum = Drum.MOON
+    private var roofDaysAgo = 0
+    private val navy = 0xFF10132F.toInt()
+    private val navyLight = 0xFF21204A.toInt()
+    private val orange = 0xFFFF926D.toInt()
+    private val orangeHi = 0xFFFFA484.toInt()
+    private val orangeLo = 0xFFFF916B.toInt()
+    private val mint = 0xFF65DFD7.toInt()
+    private val mintHi = 0xFF99F5DE.toInt()
+    private val goldText = 0xFFFFDA91.toInt()
+    private val ink = 0xFFFFF4E4.toInt()
+    private val subOnGlass = 0xFFDADDF8.toInt()
+    private val paleBlue = 0xFFC4C8E9.toInt()
     private val white = Color.WHITE
 
     private lateinit var content: FrameLayout
@@ -172,6 +134,8 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         savedInstanceState?.let { state ->
             currentTab = state.getInt("tab").takeIf { it in VALID_SCREENS } ?: 0
+            selectedDrum = Drum.entries.getOrNull(state.getInt("drum", 2)) ?: Drum.MOON
+            roofDaysAgo = state.getInt("roof_days").coerceIn(0, 6)
             weekOffset = state.getInt("week_offset")
             openGuide = state.getInt("open_guide", -1)
             journalOpenKey = state.getString("open_journal")
@@ -214,6 +178,8 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("tab", currentTab)
+        outState.putInt("drum", selectedDrum.ordinal)
+        outState.putInt("roof_days", roofDaysAgo)
         outState.putInt("week_offset", weekOffset)
         outState.putInt("open_guide", openGuide)
         outState.putString("open_journal", journalOpenKey)
@@ -435,8 +401,8 @@ class MainActivity : Activity() {
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(Color.argb(26, 255, 255, 255), Color.argb(18, 255, 255, 255)),
             ).apply {
-                cornerRadius = dp(28).toFloat()
-                setStroke(dp(1), Color.argb(89, 0xD4, 0xAF, 0x37))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), Color.argb(89, 0x83, 0xC7, 0xED))
             }
             setPadding(dp(8), dp(8), dp(8), dp(8))
         }
@@ -467,32 +433,10 @@ class MainActivity : Activity() {
         maybeFetchSky()
     }
 
-    /** Standard base: navy gradient + blurred brand lights (approximation). */
-    private fun backgroundLayer(): View {
-        val layer = FrameLayout(this)
-        layer.background = GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(navyLight, navy),
+    private fun backgroundLayer() = View(this).apply {
+        background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(navyLight, navy),
         )
-        fun blob(color: Int, sizeDp: Int, gravity: Int, xOff: Int, yOff: Int): View {
-            val v = View(this)
-            v.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                gradientType = GradientDrawable.RADIAL_GRADIENT
-                gradientRadius = sizeDp * resources.displayMetrics.density / 2f
-                colors = intArrayOf(color, Color.TRANSPARENT)
-            }
-            val lp = FrameLayout.LayoutParams(dp(sizeDp), dp(sizeDp), gravity)
-            lp.setMargins(dp(xOff), dp(yOff), dp(xOff), dp(yOff))
-            v.layoutParams = lp
-            return v
-        }
-        // Hero light: gold tint, top-left, bleeding off-screen.
-        layer.addView(blob(Color.argb(52, 0xD4, 0xAF, 0x37), 340, Gravity.TOP or Gravity.START, -120, -100))
-        // Second light: flame orange, bottom-right. (ART_DIRECTION caps
-        // brand lights at 2.)
-        layer.addView(blob(Color.argb(56, 0xFF, 0x6A, 0x00), 360, Gravity.BOTTOM or Gravity.END, -110, -90))
-        return layer
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -984,22 +928,10 @@ class MainActivity : Activity() {
 
     // ---------- shared UI helpers ----------
 
-    /**
-     * Reading glass, dark side. v0.14.0 (Simple Glass pass): aligned
-     * to the canonical dark reading-glass gradient, white 19% -> 13%
-     * (was 14% -> 10%, thinner than the standard and harder to read
-     * over the background glow). Gold edge stays — it is this app's
-     * art-direction language, not the generic white highlight.
-     */
-    private fun card(done: Boolean = false): GradientDrawable = GradientDrawable(
-        GradientDrawable.Orientation.TOP_BOTTOM,
-        // v0.15.0: the done tint is stronger — a finished row should
-        // be unmistakable next to an open one.
-        if (done) intArrayOf(Color.argb(88, 0xFF, 0xED, 0xD9), Color.argb(66, 0xFF, 0xE2, 0xC4))
-        else intArrayOf(Color.argb(48, 255, 255, 255), Color.argb(33, 255, 255, 255)),
-    ).apply {
-        cornerRadius = dp(24).toFloat()
-        setStroke(dp(1), Color.argb(if (done) 150 else 102, 0xD4, 0xAF, 0x37))
+    private fun card(done: Boolean = false) = GradientDrawable().apply {
+        setColor(if (done) 0xFF174453.toInt() else 0xFF292D56.toInt())
+        cornerRadius = dp(14).toFloat()
+        setStroke(dp(1), if (done) mint else 0xFF474E80.toInt())
     }
 
     /** Input surface, dark glass (canonical input face 22% -> 18%); focus edge is set by the caller. */
@@ -1007,7 +939,7 @@ class MainActivity : Activity() {
         GradientDrawable.Orientation.TOP_BOTTOM,
         intArrayOf(Color.argb(56, 255, 255, 255), Color.argb(46, 255, 255, 255)),
     ).apply {
-        cornerRadius = dp(24).toFloat()
+        cornerRadius = dp(13).toFloat()
         if (focused) setStroke(dp(2), orange) else setStroke(dp(1), Color.argb(90, 255, 255, 255))
     }
 
@@ -1025,12 +957,12 @@ class MainActivity : Activity() {
     private fun primaryButton(text: String, onClick: () -> Unit) = Button(this).apply {
         this.text = text
         textSize = 15f
-        setTextColor(white)
+        setTextColor(navy)
         typeface = Typeface.DEFAULT_BOLD
         background = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
             intArrayOf(orangeHi, orangeLo),
-        ).apply { cornerRadius = dp(24).toFloat() }
+        ).apply { cornerRadius = dp(13).toFloat() }
         pressable(this)
         setOnClickListener { onClick() }
     }
@@ -1043,24 +975,24 @@ class MainActivity : Activity() {
             GradientDrawable.Orientation.TOP_BOTTOM,
             intArrayOf(Color.argb(20, 255, 255, 255), Color.argb(14, 255, 255, 255)),
         ).apply {
-            cornerRadius = dp(24).toFloat()
+            cornerRadius = dp(13).toFloat()
             setStroke(dp(1), Color.argb(110, 255, 255, 255))
         }
         pressable(this)
         setOnClickListener { onClick() }
     }
 
-    /** Small gold-tinted button for use ON a glass card (the 戻す action). */
+    /** Small mint-tinted button for use ON a glass card (the 戻す action). */
     private fun lightButton(text: String, onClick: () -> Unit) = Button(this).apply {
         this.text = text
         textSize = 15f
         setTextColor(goldText)
         background = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Color.argb(46, 0xD4, 0xAF, 0x37), Color.argb(34, 0xD4, 0xAF, 0x37)),
+            intArrayOf(Color.argb(46, 0x83, 0xC7, 0xED), Color.argb(34, 0x83, 0xC7, 0xED)),
         ).apply {
-            cornerRadius = dp(24).toFloat()
-            setStroke(dp(1), Color.argb(120, 0xD4, 0xAF, 0x37))
+            cornerRadius = dp(13).toFloat()
+            setStroke(dp(1), Color.argb(120, 0x83, 0xC7, 0xED))
         }
         pressable(this)
         setOnClickListener { onClick() }
@@ -1078,7 +1010,7 @@ class MainActivity : Activity() {
         textSize = size
         setTextColor(color)
         if (bold) typeface = Typeface.DEFAULT_BOLD
-        setLineSpacing(0f, 1.6f)
+        setLineSpacing(dp(3).toFloat(), 1f)
         when {
             sentence -> wrapByPhrase()
             balance -> {
@@ -1118,12 +1050,12 @@ class MainActivity : Activity() {
     private fun pillarChip(pillar: String) = TextView(this).apply {
         text = pillar
         textSize = 13f
-        setTextColor(goldText)
+        val color = Drum.forPillar(pillar).tint
+        setTextColor(color or Color.BLACK)
         typeface = Typeface.DEFAULT_BOLD
         background = GradientDrawable().apply {
-            setColor(Color.argb(41, 0xD4, 0xAF, 0x37))
-            cornerRadius = dp(12).toFloat()
-            setStroke(dp(1), Color.argb(110, 0xD4, 0xAF, 0x37))
+            setColor(0x18000000 or color)
+            cornerRadius = dp(6).toFloat()
         }
         setPadding(dp(8), dp(4), dp(8), dp(4))
     }
@@ -1168,14 +1100,14 @@ class MainActivity : Activity() {
             val selected = i == ownerTab
             b.isSelected = selected
             b.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            // Selected = gold gradient pill + near-black bold text (design A).
-            b.setTextColor(if (selected) goldDark else Color.rgb(0xBD, 0xBD, 0xC6))
+            // Mint marks the active tab.
+            b.setTextColor(if (selected) navy else Color.rgb(0xBD, 0xBD, 0xC6))
             b.background = if (selected) GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(goldHi, gold),
-            ).apply { cornerRadius = dp(24).toFloat() } else GradientDrawable().apply {
+                intArrayOf(mintHi, mint),
+            ).apply { cornerRadius = dp(13).toFloat() } else GradientDrawable().apply {
                 setColor(Color.TRANSPARENT)
-                cornerRadius = dp(24).toFloat()
+                cornerRadius = dp(13).toFloat()
             }
         }
         content.removeAllViews()
@@ -1186,6 +1118,7 @@ class MainActivity : Activity() {
                 4 -> catalogScreen()
                 5 -> guideScreen()
                 6 -> profileScreen()
+                7 -> drumScreen()
                 else -> todayScreen()
             },
             FrameLayout.LayoutParams(-1, -1),
@@ -1206,7 +1139,7 @@ class MainActivity : Activity() {
         // and 6 profile are sub-screens. SCREEN_PARENT is the single
         // source of truth for both the back destination and which tab a
         // sub-screen visually belongs to.
-        val SCREEN_PARENT = mapOf(4 to 0, 5 to 4, 6 to 1)
+        val SCREEN_PARENT = mapOf(4 to 0, 5 to 4, 6 to 1, 7 to 0)
         val VALID_SCREENS = setOf(0, 1) + SCREEN_PARENT.keys
 
         // Back destinations: the sub-screens' parents, plus 鏡 → 今日 (the
@@ -1307,7 +1240,7 @@ class MainActivity : Activity() {
             val dot = View(this).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(if (i == obPage) goldText else Color.argb(80, 0xD4, 0xAF, 0x37))
+                    setColor(if (i == obPage) goldText else Color.argb(80, 0x83, 0xC7, 0xED))
                 }
             }
             val lp = LinearLayout.LayoutParams(dp(size), dp(size))
@@ -1395,37 +1328,11 @@ class MainActivity : Activity() {
     private fun buildObPage(page: LinearLayout, idx: Int) {
         when (idx) {
             0 -> { // フック
-                page.addView(label("男磨きは、\nモテるためじゃない。", 26f, white, bold = true))
-                page.addView(label("鏡の自分に、納得するため。", 15f, paleBlue, sentence = true), fullLp(8))
-                val ring = TextView(this).apply {
-                    text = "鏡"
-                    textSize = 40f
-                    setTextColor(white)
-                    gravity = Gravity.CENTER
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        setStroke(dp(2), Color.argb(170, 0xD4, 0xAF, 0x37))
-                        setColor(Color.argb(26, 0xD4, 0xAF, 0x37))
-                    }
-                }
-                val lp = LinearLayout.LayoutParams(dp(140), dp(140))
-                lp.gravity = Gravity.CENTER_HORIZONTAL
-                lp.topMargin = dp(32)
-                page.addView(ring, lp)
-                // v0.8.0: a teaser row of challenge medallions under the ring.
-                val teaser = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER
-                }
-                for (id in listOf("kintore", "skin", "meditation")) {
-                    val iv = ChallengeIconView(this, id, MigakeruLogic.colorOf(id))
-                    val ilp = LinearLayout.LayoutParams(dp(44), dp(44))
-                    ilp.leftMargin = dp(6)
-                    ilp.rightMargin = dp(6)
-                    iv.layoutParams = ilp
-                    teaser.addView(iv)
-                }
-                page.addView(teaser, fullLp(24))
+                page.addView(label("ミガケル　／　夜明けのランドリー", 15f, mint, bold = true))
+                page.addView(label("何度でも、新しい自分を着ていこう。", 26f, ink, bold = true, sentence = true), fullLp(16))
+                page.addView(LaundryView(this, LaundryView.Place.SHOP, Drum.entries.associateWith { 1 }), fullLp(24))
+                page.addView(label("自分のこと、昨日より少し好きになる。", 17f, ink, sentence = true), fullLp(18))
+                page.addView(label("できたことをタップすると、洗濯機の窓に景色が浮かびます。「鏡」で屋上の服を見てみよう。", 15f, paleBlue, sentence = true), fullLp(10))
                 page.addView(primaryButton("次へ") { renderObPage(1) }, fullLp(32))
             }
             1 -> { // 選択（1問だけ・3択・3つ目は逃げ道）
@@ -1481,11 +1388,11 @@ class MainActivity : Activity() {
                     text = if (trialDone) "✓" else ""
                     textSize = 15f
                     gravity = Gravity.CENTER
-                    setTextColor(white)
+                    setTextColor(navy)
                     if (trialDone) typeface = Typeface.DEFAULT_BOLD
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.OVAL
-                        if (trialDone) setColor(orange) else setStroke(dp(2), Color.argb(170, 0xD4, 0xAF, 0x37))
+                        if (trialDone) setColor(orange) else setStroke(dp(2), Color.argb(170, 0x83, 0xC7, 0xED))
                     }
                     layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
                 }
@@ -1524,7 +1431,7 @@ class MainActivity : Activity() {
                         .apply()
                     next.visibility = View.VISIBLE
                     mark.text = "✓"
-                    mark.setTextColor(white)
+                    mark.setTextColor(navy)
                     mark.typeface = Typeface.DEFAULT_BOLD
                     mark.background = GradientDrawable().apply {
                         shape = GradientDrawable.OVAL
@@ -1556,13 +1463,91 @@ class MainActivity : Activity() {
                 val sparkLp = LinearLayout.LayoutParams(dp(64), dp(64))
                 sparkLp.gravity = Gravity.CENTER_HORIZONTAL
                 sparkLp.topMargin = dp(24)
-                page.addView(ChallengeIconView(this, "ui_sparkle", 0xFFCA28), sparkLp)
+                page.addView(ChallengeIconView(this, "ui_sparkle", 0xFFD379), sparkLp)
                 page.addView(primaryButton("今日をはじめる") { finishOnboarding() }, fullLp(32))
             }
         }
     }
 
     // ---------- 今日 ----------
+
+    private fun drumScreen() = scrollPage { page ->
+        val counts = Drum.counts(completionsOn(today()))
+        val kind = selectedDrum
+        page.addView(ghostButton("‹ 今日にもどる") { showScreen(0) })
+        page.addView(LaundryView(this, LaundryView.Place.SEA, counts, kind), fullLp(12))
+        page.addView(label(kind.sea, 26f, ink, bold = true), fullLp(10))
+        val n = counts.getOrDefault(kind, 0)
+        val line = if (n == 0) "今日はここで、ひと息つこう。" else when (kind) {
+            Drum.SUN -> "夕日が波を染めてるよ。"
+            Drum.STAR -> "水面がきらきらしてるね。"
+            Drum.MOON -> "今夜は、波の音がよく聞こえるね。"
+        }
+        page.addView(label("${kind.pillar}　今日 ${n}件　／　$line", 15f, paleBlue, sentence = true), fullLp(6))
+        val choices = LinearLayout(this).apply {
+            orientation = if (resources.configuration.fontScale >= 1.4f) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        }
+        for (option in Drum.entries) {
+            val button = ghostButton(option.pillar) {
+                selectedDrum = option
+                showScreen(7)
+            }
+            button.isSelected = option == kind
+            if (button.isSelected) {
+                button.setTextColor(navy)
+                button.background = GradientDrawable().apply {
+                    setColor(option.tint or Color.BLACK)
+                    cornerRadius = dp(13).toFloat()
+                }
+            }
+            val lp = if (choices.orientation == LinearLayout.HORIZONTAL) {
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            } else fullLp(4)
+            lp.setMargins(dp(2), dp(2), dp(2), dp(2))
+            choices.addView(button, lp)
+        }
+        page.addView(choices, fullLp(16))
+        page.addView(primaryButton("屋上で今日の記録を見る") {
+            roofDaysAgo = 0
+            scrollY[1] = 0
+            showScreen(1)
+        }, fullLp(16))
+    }
+
+    private fun roofPanel(today: LocalDate): View {
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val controls = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val title = label("", 15f, ink, bold = true).apply { gravity = Gravity.CENTER }
+        val summary = label("", 13f, subOnGlass, sentence = true)
+        summary.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        val art = FrameLayout(this)
+        val prev = ghostButton("‹") { }
+        val next = ghostButton("›") { }
+        prev.contentDescription = "屋上の前の日"
+        next.contentDescription = "屋上の次の日"
+        fun render() {
+            val date = today.minusDays(roofDaysAgo.toLong())
+            val counts = Drum.counts(completionsOn(date))
+            title.text = "屋上　${date.monthValue}月${date.dayOfMonth}日"
+            summary.text = if (counts.isEmpty()) "この日の記録はありません。" else
+                Drum.entries.filter { it in counts }.joinToString("　") { "${it.pillar} ${counts[it]}件" }
+            art.removeAllViews()
+            art.addView(LaundryView(this, LaundryView.Place.ROOF, counts), FrameLayout.LayoutParams(-1, -2))
+            prev.isEnabled = roofDaysAgo < 6
+            next.isEnabled = roofDaysAgo > 0
+            for (b in listOf(prev, next)) b.alpha = if (b.isEnabled) 1f else 0.35f
+        }
+        prev.setOnClickListener { if (roofDaysAgo < 6) { roofDaysAgo++; render() } }
+        next.setOnClickListener { if (roofDaysAgo > 0) { roofDaysAgo--; render() } }
+        controls.addView(prev, LinearLayout.LayoutParams(dp(52), dp(48)))
+        controls.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+        controls.addView(next, LinearLayout.LayoutParams(dp(52), dp(48)))
+        panel.addView(art, fullLp(0))
+        panel.addView(controls, fullLp(6))
+        panel.addView(summary, fullLp(4))
+        render()
+        return panel
+    }
 
     private fun todayScreen(): ScrollView {
         val today = today()
@@ -1670,15 +1655,23 @@ class MainActivity : Activity() {
             if (largeText) {
                 topBar.addView(scoreTexts, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             } else topBar.addView(scoreTexts)
-            page.addView(topBar, fullLp(0))
+            val counts = Drum.counts(completionsOn(today))
+            page.addView(LaundryShop(this, counts) { drum ->
+                selectedDrum = drum
+                showScreen(7)
+            }, fullLp(0))
+            page.addView(topBar, fullLp(6))
 
             // The heading stays alone on its line (the title may wrap at a
             // large font scale); the date and the progress share a quiet
             // second line, so nothing is clipped however big the text is.
-            val headingRow = headingWithIcon("マイチャレンジ", "ui_target", 0xFF7043)
+            val headingRow = headingWithIcon("マイチャレンジ", "ui_target", 0xFF9979)
             (headingRow.getChildAt(1) as TextView).layoutParams =
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            page.addView(headingRow, fullLp(14))
+            val separateButton = largeText || resources.configuration.screenWidthDp < 380
+            if (!separateButton) headingRow.addView(lightButton("窓をのぞく") { showScreen(7) })
+            page.addView(headingRow, fullLp(6))
+            if (separateButton) page.addView(lightButton("窓をのぞく") { showScreen(7) })
 
             val dow = "月火水木金土日"[today.dayOfWeek.value - 1]
             val subRow = LinearLayout(this).apply {
@@ -1725,7 +1718,7 @@ class MainActivity : Activity() {
                         setPadding(0, dp(3), 0, dp(3))
                     }
                     lineRow.addView(
-                        ChallengeIconView(this, "ui_sparkle", 0xFFCA28),
+                        ChallengeIconView(this, "ui_sparkle", 0xFFD379),
                         LinearLayout.LayoutParams(dp(18), dp(18)),
                     )
                     val lt = label(line, 15f, subOnGlass)
@@ -1754,17 +1747,17 @@ class MainActivity : Activity() {
                     text = if (done) "✓" else ""
                     textSize = 15f
                     gravity = Gravity.CENTER
-                    setTextColor(white)
+                    setTextColor(navy)
                     if (done) typeface = Typeface.DEFAULT_BOLD
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.OVAL
-                        if (done) setColor(orange) else setStroke(dp(2), Color.argb(170, 0xD4, 0xAF, 0x37))
+                        if (done) setColor(orange) else setStroke(dp(2), Color.argb(170, 0x83, 0xC7, 0xED))
                     }
                     layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
                 }
                 row.addView(mark)
                 // v0.7.1: the challenge's own icon rides along on 今日 too.
-                val icon = ChallengeIconView(this, item.id, MigakeruLogic.colorOf(item.id))
+                val icon = ChallengeIconView(this, item.id, Drum.forPillar(item.pillar).tint)
                 icon.layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply {
                     setMargins(dp(10), 0, 0, 0)
                 }
@@ -1799,13 +1792,14 @@ class MainActivity : Activity() {
                         // a reaction on the re-render; clearing the whole
                         // set gets its own small celebration.
                         haptic(row, true)
+                        selectedDrum = Drum.forPillar(item.pillar)
                         if (items.isNotEmpty() && items.all { isDone(it.id, today) }) {
                             Toast.makeText(this, "全部できたよ", Toast.LENGTH_SHORT).show()
                         }
                     }
                     showScreen(0)
                 }
-                page.addView(row, fullLp(16))
+                page.addView(row, fullLp(8))
             }
 
             // v0.13.0: the sky bonus row — same tap-to-complete feel as
@@ -1825,16 +1819,16 @@ class MainActivity : Activity() {
                     text = if (done) "✓" else ""
                     textSize = 15f
                     gravity = Gravity.CENTER
-                    setTextColor(white)
+                    setTextColor(navy)
                     if (done) typeface = Typeface.DEFAULT_BOLD
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.OVAL
-                        if (done) setColor(orange) else setStroke(dp(2), Color.argb(170, 0xD4, 0xAF, 0x37))
+                        if (done) setColor(orange) else setStroke(dp(2), Color.argb(170, 0x83, 0xC7, 0xED))
                     }
                     layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
                 }
                 row.addView(mark)
-                val icon = ChallengeIconView(this, bonusItem.id, MigakeruLogic.colorOf(bonusItem.id))
+                val icon = ChallengeIconView(this, bonusItem.id, Drum.forPillar(bonusItem.pillar).tint)
                 icon.layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply {
                     setMargins(dp(10), 0, 0, 0)
                 }
@@ -1896,7 +1890,7 @@ class MainActivity : Activity() {
     }
 
     /**
-     * v0.12.0: the accumulation card — the gold mountain of everything
+     * v0.12.0: the accumulation card — the mint mountain of everything
      * done so far. Pride first, recording second. Since v0.15.0 it
      * lives on the 鏡, as that screen's hero (tall).
      */
@@ -2106,7 +2100,7 @@ class MainActivity : Activity() {
         val slots = slotCount()
         return scrollPage { page ->
             page.addView(ghostButton("‹ 今日にもどる") { showScreen(0) })
-            page.addView(headingWithIcon("チャレンジ", "ui_sparkle", 0xFFCA28), fullLp(16))
+            page.addView(headingWithIcon("チャレンジ", "ui_dispenser", 0xFF9979), fullLp(16))
             // v0.15.0: the guide lost its tab; its doorway lives here,
             // where "how do I do this?" actually comes up — while choosing.
             page.addView(ghostButton("やり方図鑑を開く") { showScreen(5) }, fullLp(10))
@@ -2140,7 +2134,7 @@ class MainActivity : Activity() {
                     gravity = Gravity.CENTER_VERTICAL
                 }
                 pillarRow.addView(
-                    ChallengeIconView(this, pillarIcon, MigakeruLogic.colorOf(pillarIcon)),
+                    ChallengeIconView(this, pillarIcon, Drum.forPillar(pillar).tint),
                     LinearLayout.LayoutParams(dp(24), dp(24)),
                 )
                 val pillarLabel = label(pillar, 17f, white, bold = true)
@@ -2194,14 +2188,14 @@ class MainActivity : Activity() {
                 text = title
                 textSize = 13f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(if (selected) goldDark else ink)
+                setTextColor(if (selected) navy else ink)
                 background = GradientDrawable().apply {
                     cornerRadius = dp(16).toFloat()
                     if (selected) {
-                        setColor(gold)
+                        setColor(mint)
                     } else {
                         setColor(Color.TRANSPARENT)
-                        setStroke(dp(1), gold)
+                        setStroke(dp(1), mint)
                     }
                 }
                 setPadding(dp(14), dp(7), dp(14), dp(7))
@@ -2240,12 +2234,12 @@ class MainActivity : Activity() {
         canSet: Boolean,
         onToggle: () -> Unit,
     ): LinearLayout {
-        val rgb = MigakeruLogic.colorOf(item.id)
+        val rgb = Drum.forPillar(item.pillar).tint
         val colorInt = Color.rgb((rgb shr 16) and 0xFF, (rgb shr 8) and 0xFF, rgb and 0xFF)
         val cardView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = card(inSet)
-            if (inSet) (background as GradientDrawable).setStroke(dp(2), gold)
+            if (inSet) (background as GradientDrawable).setStroke(dp(2), mint)
             setPadding(dp(14), dp(14), dp(14), dp(14))
             contentDescription = "${item.label}、${MigakeruLogic.pointsOf(item.id)}ポイント" +
                 if (inSet) "、今日の分" else ""
@@ -2318,8 +2312,8 @@ class MainActivity : Activity() {
                 background = android.graphics.drawable.InsetDrawable(
                     GradientDrawable().apply {
                         cornerRadius = dp(20).toFloat()
-                        setStroke(dp(1), Color.argb(150, 0xD4, 0xAF, 0x37))
-                        setColor(Color.argb(30, 0xD4, 0xAF, 0x37))
+                        setStroke(dp(1), Color.argb(150, 0x83, 0xC7, 0xED))
+                        setColor(Color.argb(30, 0x83, 0xC7, 0xED))
                     },
                     0, dp(4), 0, dp(4),
                 )
@@ -2327,6 +2321,7 @@ class MainActivity : Activity() {
             }
             mirrorHead.addView(profileBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
             page.addView(mirrorHead)
+            page.addView(roofPanel(today), fullLp(8))
 
             page.addView(accumulationCard(today, tall = true), fullLp(12))
             // The old わたし stats card, with the points shown the
@@ -2550,7 +2545,7 @@ class MainActivity : Activity() {
                         setPadding(dp(16), dp(12), dp(12), dp(12))
                     }
                     box.addView(
-                        ChallengeIconView(this, item.id, MigakeruLogic.colorOf(item.id)),
+                        ChallengeIconView(this, item.id, Drum.forPillar(item.pillar).tint),
                         LinearLayout.LayoutParams(dp(30), dp(30)),
                     )
                     val gradLabel = label("卒業　${item.label}", 15f, ink, bold = true)
@@ -2620,7 +2615,7 @@ class MainActivity : Activity() {
         // v0.15.0: no longer a tab — reached from the catalog, so it
         // carries its own way back.
         page.addView(ghostButton("‹ チャレンジにもどる") { showScreen(4) })
-        page.addView(headingWithIcon("整え図鑑", "journal", 0x66BB6A), fullLp(16))
+        page.addView(headingWithIcon("整え図鑑", "journal", 0x76EFDE), fullLp(16))
         // v0.14.0 (minimal pass): the two-sentence explainer under the
         // heading is gone — the shelf explains itself, and the text
         // repeated on every visit what the first visit taught.
@@ -2642,7 +2637,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER_VERTICAL
             }
             head.addView(
-                ChallengeIconView(this, g.icon, MigakeruLogic.colorOf(g.icon)),
+                ChallengeIconView(this, g.icon, Drum.forPillar(g.pillar).tint),
                 LinearLayout.LayoutParams(dp(30), dp(30)),
             )
             val guideTitle = label(g.title, 17f, ink, bold = true)
@@ -2696,7 +2691,7 @@ class MainActivity : Activity() {
      */
     private fun profileScreen(): ScrollView = scrollPage { page ->
         page.addView(ghostButton("‹ 鏡にもどる") { showScreen(1) })
-        page.addView(headingWithIcon("プロフィール", "posture", 0xEC407A), fullLp(16))
+        page.addView(headingWithIcon("プロフィール", "ui_locker", 0xFF98B3), fullLp(16))
 
         page.addView(label("目標", 17f, white, bold = true), fullLp(8))
         val goalCard = LinearLayout(this).apply {
@@ -2704,7 +2699,7 @@ class MainActivity : Activity() {
             background = card()
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
-        goalCard.addView(label("自分のこと、昨日より少し好きになる", 15f, ink, bold = true))
+        goalCard.addView(label("自分のこと、昨日より少し好きになる。", 15f, ink, bold = true))
         val focus = prefs.getString("ob_focus", null)?.takeIf { it.isNotEmpty() }
         if (focus != null) {
             goalCard.addView(label("重心は「$focus」。", 13f, subOnGlass), fullLp(6))

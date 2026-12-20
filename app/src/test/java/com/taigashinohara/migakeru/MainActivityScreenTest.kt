@@ -135,7 +135,7 @@ class MainActivityScreenTest {
     @Test
     fun onboardingEntry_rendersNonBlank() {
         val activity = launch(obDone = false)
-        assertNonBlank(activity, "モテるためじゃない。")
+        assertNonBlank(activity, "何度でも、新しい自分を着ていこう。")
         shot(activity, "onboarding_entry")
     }
 
@@ -192,6 +192,50 @@ class MainActivityScreenTest {
             .first { it.text.toString() == "プロフィール" }
         val min = (48 * activity.resources.displayMetrics.density).toInt()
         assertTrue("profile button ${btn.height}px < 48dp ($min px)", btn.height >= min)
+    }
+
+    @Test
+    fun washingMachine_opensItsOwnSceneAndRestoresIt() {
+        val activity = launch(obDone = true)
+        val machine = allViews(activity.window.decorView).filterIsInstance<Button>()
+            .first { it.contentDescription?.startsWith("みための窓") == true }
+        assertTrue(machine.width > 0 && machine.height > 0)
+        machine.performClick()
+        settle(activity.window.decorView)
+        assertNonBlank(activity, "ガラスの入り江")
+        val restored = recreated(activity)
+        assertNonBlank(restored, "ガラスの入り江")
+        pressBack(restored)
+        assertNonBlank(restored, "マイチャレンジ")
+    }
+
+    @Test
+    fun laundry_countsOnlyRealCompletions() {
+        val ids = setOf("walk", "kintore", "nails", "meditation", MigakeruLogic.OPEN_GOAL_ID, "unknown")
+        assertEquals(mapOf(Drum.SUN to 2, Drum.STAR to 1, Drum.MOON to 1), Drum.counts(ids))
+    }
+
+    @Test
+    fun laundry_windowsAndRoofFollowDatesWithoutWritingRecords() {
+        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("migakeru", Context.MODE_PRIVATE)
+        prefs.edit().putStringSet("done", setOf("walk@2026-11-28", "meditation@2026-11-28", "skin@2026-11-27")).apply()
+        val activity = launch(obDone = true)
+        val before = prefs.getStringSet("done", emptySet())!!.toSet()
+        clickTab(activity, "窓をのぞく")
+        assertNonBlank(activity, "月の海", "こころ　今日 1件")
+        shot(activity, "drum")
+        clickTab(activity, "からだ")
+        assertNonBlank(activity, "夕焼けの海", "からだ　今日 1件")
+        clickTab(activity, "みため")
+        assertNonBlank(activity, "ガラスの入り江", "みため　今日 0件")
+        clickTab(activity, "屋上で今日の記録を見る")
+        assertNonBlank(activity, "屋上　11月28日", "からだ 1件　こころ 1件")
+        shot(activity, "roof")
+        clickTab(activity, "‹")
+        assertNonBlank(activity, "屋上　11月27日", "みため 1件")
+        clickTab(activity, "›")
+        assertNonBlank(activity, "屋上　11月28日")
+        assertEquals(before, prefs.getStringSet("done", emptySet()))
     }
 
     @Test
@@ -525,7 +569,7 @@ class MainActivityScreenTest {
         clickTab(activity, "次へ")
         pressBack(activity)
         assertTrue("page back must not leave the app", !activity.isFinishing)
-        assertNonBlank(activity, "モテるためじゃない")
+        assertNonBlank(activity, "何度でも、新しい自分を着ていこう")
     }
 
     /** Skip and "あとで試す" both land on 今日 with three gentle tasks. */
