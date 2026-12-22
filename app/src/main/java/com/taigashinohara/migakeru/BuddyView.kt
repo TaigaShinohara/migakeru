@@ -135,21 +135,24 @@ internal class Tomoshi {
 }
 
 /**
- * v0.7.1: a challenge's icon — a coloured medallion with a simple glyph
- * drawn in a 0..100 unit space (same convention as the buddy). One glyph
- * per challenge so the catalog reads as a wall of distinct cards, not a
- * settings list. Glyph colour flips dark/light by the medallion's
- * luminance so every colour stays readable.
+ * 習慣の印。0..100の座標に、習慣ごとの図形を1つ描く。
+ * 色はカテゴリ（Drum.tint）を渡す。[filled] は「できた・セット中」で丸ごと色がつき、
+ * まだのときは暗い丸に色の線だけになる。塗りと線の違いで、色だけに頼らず状態を伝える。
  */
-class ChallengeIconView(context: Context, private val itemId: String, rgb: Int) : View(context) {
+internal class ChallengeIconView(
+    context: Context, private val itemId: String, rgb: Int, filled: Boolean = true,
+) : View(context) {
+    var filled = filled
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val bg = Color.rgb((rgb shr 16) and 0xFF, (rgb shr 8) and 0xFF, rgb and 0xFF)
-    private val glyph: Int = run {
-        val lum = (0.299 * ((rgb shr 16) and 0xFF) + 0.587 * ((rgb shr 8) and 0xFF) +
-            0.114 * (rgb and 0xFF)) / 255.0
-        if (lum > 0.62) Color.rgb(0x24, 0x1D, 0x08) else Color.WHITE
-    }
+    private val tint = rgb or 0xFF000000.toInt()
+    private val bg get() = if (filled) tint else 0xFF191C40.toInt()
+    private val glyph get() = if (filled) 0xFF10132F.toInt() else tint
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -383,12 +386,6 @@ class ChallengeIconView(context: Context, private val itemId: String, rgb: Int) 
                     quadTo(x(50f), y(84f), x(76f), y(71f))
                 }
                 canvas.drawPath(base, paint)
-            }
-            "chart" -> { // rising bars
-                fill()
-                canvas.drawRoundRect(oval(20f, 55f, 36f, 82f), x(3f), y(3f), paint)
-                canvas.drawRoundRect(oval(42f, 38f, 58f, 82f), x(3f), y(3f), paint)
-                canvas.drawRoundRect(oval(64f, 20f, 80f, 82f), x(3f), y(3f), paint)
             }
             "journal" -> { // notebook
                 stroke(5f)
@@ -732,43 +729,7 @@ class ChallengeIconView(context: Context, private val itemId: String, rgb: Int) 
                 canvas.drawCircle(x(50f), y(42f), x(5.5f), paint)
             }
             // ---- v0.8.0: generic UI glyphs, used across every screen ----
-            "ui_coin" -> { // a coin: ring with a star punched in the middle
-                stroke(6f)
-                canvas.drawCircle(x(50f), y(50f), x(31f), paint)
-                fill()
-                val star = Path()
-                for (i in 0 until 10) {
-                    val r = if (i % 2 == 0) 17.0 else 7.5
-                    val a = Math.toRadians(-90.0 + i * 36.0)
-                    val px = 50f + (r * Math.cos(a)).toFloat()
-                    val py = 50f + (r * Math.sin(a)).toFloat()
-                    if (i == 0) star.moveTo(x(px), y(py)) else star.lineTo(x(px), y(py))
-                }
-                star.close()
-                canvas.drawPath(star, paint)
-            }
-            "ui_locker" -> {
-                stroke(5f)
-                canvas.drawRoundRect(rect(27f, 15f, 73f, 85f), x(4f), y(4f), paint)
-                for (v in listOf(27f, 36f)) canvas.drawLine(x(40f), y(v), x(60f), y(v), paint)
-                canvas.drawLine(x(38f), y(53f), x(38f), y(62f), paint)
-            }
-            "ui_dispenser" -> {
-                stroke(5f)
-                canvas.drawRoundRect(rect(24f, 16f, 76f, 84f), x(4f), y(4f), paint)
-                canvas.drawLine(x(24f), y(51f), x(76f), y(51f), paint)
-                canvas.drawLine(x(37f), y(71f), x(63f), y(71f), paint)
-                fill()
-                for (v in listOf(33f, 46f, 59f)) canvas.drawRect(rect(v, 28f, v + 8f, 44f), paint)
-            }
-            "ui_target" -> { // concentric rings with a bullseye
-                stroke(6.5f)
-                canvas.drawCircle(x(50f), y(50f), x(30f), paint)
-                canvas.drawCircle(x(50f), y(50f), x(18f), paint)
-                fill()
-                canvas.drawCircle(x(50f), y(50f), x(7f), paint)
-            }
-            "mirror_check", "ui_mirror" -> { // a hand mirror with a shine
+            "mirror_check" -> { // a hand mirror with a shine
                 stroke(6f)
                 canvas.drawOval(oval(33f, 12f, 67f, 64f), paint)
                 stroke(4f)
@@ -776,18 +737,6 @@ class ChallengeIconView(context: Context, private val itemId: String, rgb: Int) 
                 stroke(6f)
                 canvas.drawLine(x(50f), y(64f), x(50f), y(78f), paint)
                 canvas.drawLine(x(36f), y(84f), x(64f), y(84f), paint)
-            }
-            "ui_sparkle" -> { // a four-point sparkle
-                fill()
-                val spark = Path().apply {
-                    moveTo(x(50f), y(10f))
-                    quadTo(x(57f), y(43f), x(90f), y(50f))
-                    quadTo(x(57f), y(57f), x(50f), y(90f))
-                    quadTo(x(43f), y(57f), x(10f), y(50f))
-                    quadTo(x(43f), y(43f), x(50f), y(10f))
-                    close()
-                }
-                canvas.drawPath(spark, paint)
             }
             else -> {
                 if (MigakeruLogic.isCustomId(itemId)) {
@@ -812,38 +761,10 @@ class ChallengeIconView(context: Context, private val itemId: String, rgb: Int) 
     }
 }
 
-/** Small triangle tail for the speech bubble, pointing right toward the buddy. */
-class BubbleTailView(context: Context) : View(context) {
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(34, 255, 255, 255)
-        style = Paint.Style.FILL
-    }
-    private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(120, 0xD4, 0xAF, 0x37)
-        style = Paint.Style.STROKE
-        strokeWidth = 2.5f
-        strokeCap = Paint.Cap.ROUND
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val path = Path().apply {
-            moveTo(0f, height * 0.18f)
-            lineTo(width.toFloat(), height * 0.5f)
-            lineTo(0f, height * 0.82f)
-            close()
-        }
-        canvas.drawPath(path, fillPaint)
-        // Gold edges on the two slanted sides only (the base hides in the bubble).
-        canvas.drawLine(0f, height * 0.18f, width.toFloat(), height * 0.5f, edgePaint)
-        canvas.drawLine(width.toFloat(), height * 0.5f, 0f, height * 0.82f, edgePaint)
-    }
-}
-
 /**
- * v0.12.0: the accumulation chart. Top: a mint mountain — cumulative
+ * v0.12.0: the accumulation chart. Top: a pale mountain — cumulative
  * completions over the last 30 days, filled so growth is visible at a
- * glance. Bottom: daily bars for the last 14 days, today in bright mint.
+ * glance. Bottom: daily bars for the last 14 days, today in warm white. 全カテゴリの合計なので無彩色.
  * The normalisation keeps a plateau high (a flat spell sits proud, not
  * dead) while any growth in the window still reads as a climb.
  */
@@ -857,16 +778,16 @@ class AccumulationChartView(
     private fun dpF(v: Float) = v * density
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x404AD9D4
+        color = 0x33DADDF8
         style = Paint.Style.FILL
     }
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF80F1DF.toInt()
+        color = 0xFFFFF4E4.toInt()
         style = Paint.Style.STROKE
         strokeWidth = 2f * density
         strokeJoin = Paint.Join.ROUND
     }
-    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF80F1DF.toInt() }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFF4E4.toInt() }
     private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val basePaint = Paint().apply {
         color = 0x33FFFFFF
@@ -915,7 +836,7 @@ class AccumulationChartView(
             val bh = if (v == 0) dpF(2f) else maxOf(dpF(3f), maxBarH * v / maxD)
             val center = slot * i + slot / 2
             val half = minOf(slot * 0.3f, dpF(7f))
-            barPaint.color = if (i == daily.lastIndex) 0xFF80F1DF.toInt() else 0xFF7F94C1.toInt()
+            barPaint.color = if (i == daily.lastIndex) 0xFFFFF4E4.toInt() else 0xFF7F94C1.toInt()
             canvas.drawRoundRect(center - half, baseY - bh, center + half, baseY, dpF(3f), dpF(3f), barPaint)
         }
         canvas.drawLine(0f, baseY, w, baseY, basePaint)

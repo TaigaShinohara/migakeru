@@ -105,7 +105,10 @@ class MainActivityScreenTest {
     }
 
     private fun texts(root: View): List<String> =
-        allViews(root).filterIsInstance<TextView>().mapNotNull { it.text?.toString() }
+        allViews(root).flatMap { v ->
+            // 文字をアイコンに置き換えた所は、読み上げ名で同じ意味が伝わることを確かめる。
+            listOfNotNull((v as? TextView)?.text?.toString(), v.contentDescription?.toString())
+        }
 
     /** The v0.4.2 blank-screen guard: something must actually be laid out. */
     private fun assertNonBlank(activity: MainActivity, vararg expected: String) {
@@ -126,7 +129,9 @@ class MainActivityScreenTest {
 
     private fun clickTab(activity: MainActivity, name: String) {
         val root = activity.window.decorView
-        val btn = allViews(root).filterIsInstance<Button>().firstOrNull { it.text.toString() == name }
+        val btn = allViews(root).firstOrNull {
+            it.isClickable && ((it as? Button)?.text?.toString() == name || it.contentDescription?.toString() == name)
+        }
         assertTrue("tab button '$name' not found", btn != null)
         btn!!.performClick()
         settle(root)
@@ -188,11 +193,26 @@ class MainActivityScreenTest {
     }
 
     @Test
+    fun mirrorScreen_weekNavigationReturnsToThisWeek() {
+        val activity = launch(obDone = true)
+        fun shows(text: String) = allViews(activity.window.decorView).any { (it as? TextView)?.text?.toString() == text }
+        clickTab(activity, "鏡")
+        clickTab(activity, "前の週")
+        assertTrue(shows("11月16日の週"))
+        clickTab(activity, "前の週")
+        assertTrue(shows("11月9日の週"))
+        clickTab(activity, "今週へ")
+        assertTrue(shows("今週"))
+        val next = allViews(activity.window.decorView).first { it.contentDescription?.toString() == "次の週" }
+        assertTrue("future weeks must stay locked", !next.isEnabled)
+    }
+
+    @Test
     fun mirrorScreen_profileButtonMeetsTouchTarget() {
         val activity = launch(obDone = true)
         clickTab(activity, "鏡")
-        val btn = allViews(activity.window.decorView).filterIsInstance<Button>()
-            .first { it.text.toString() == "プロフィール" }
+        val btn = allViews(activity.window.decorView)
+            .first { it.isClickable && it.contentDescription?.toString() == "プロフィール" }
         val min = (48 * activity.resources.displayMetrics.density).toInt()
         assertTrue("profile button ${btn.height}px < 48dp ($min px)", btn.height >= min)
     }
@@ -271,12 +291,12 @@ class MainActivityScreenTest {
         assertNonBlank(activity, "夕焼けの海", "からだ　今日 1件")
         clickTab(activity, "みため")
         assertNonBlank(activity, "ガラスの入り江", "みため　今日 0件")
-        clickTab(activity, "屋上で今日の記録を見る")
+        clickTab(activity, "屋上を見る")
         assertNonBlank(activity, "屋上　11月28日", "からだ 1件　こころ 1件")
         shot(activity, "roof")
-        clickTab(activity, "‹")
+        clickTab(activity, "前の日")
         assertNonBlank(activity, "屋上　11月27日", "みため 1件")
-        clickTab(activity, "›")
+        clickTab(activity, "次の日")
         assertNonBlank(activity, "屋上　11月28日")
         assertEquals(before, prefs.getStringSet("done", emptySet()))
     }
@@ -310,7 +330,7 @@ class MainActivityScreenTest {
             .apply()
         val activity = launch(obDone = true)
         clickTab(activity, "鏡")
-        assertNonBlank(activity, "累計 3 回", "できた")
+        assertNonBlank(activity, "累計 3 回できた")
     }
 
     @Test
@@ -325,7 +345,7 @@ class MainActivityScreenTest {
         val activity = launch(obDone = true)
         val root = activity.window.decorView
         val btn = allViews(root).filterIsInstance<Button>()
-            .firstOrNull { it.text.toString() == "チャレンジを選ぶ・変える" }
+            .firstOrNull { it.text.toString() == "チャレンジを選ぶ" }
         assertTrue("catalog button not found", btn != null)
         btn!!.performClick()
         settle(root)
@@ -339,17 +359,17 @@ class MainActivityScreenTest {
         val activity = launch(obDone = true)
         val root = activity.window.decorView
         val btn = allViews(root).filterIsInstance<Button>()
-            .firstOrNull { it.text.toString() == "チャレンジを選ぶ・変える" }
+            .firstOrNull { it.text.toString() == "チャレンジを選ぶ" }
         assertTrue("catalog button not found", btn != null)
         btn!!.performClick()
         settle(root)
         val chip = allViews(root).filterIsInstance<TextView>()
-            .firstOrNull { it.text.toString() == "メンタル系" }
+            .firstOrNull { it.text.toString() == "メンタル" }
         assertTrue("genre chip not found", chip != null)
         chip!!.performClick()
         settle(root)
-        assertNonBlank(activity, "メンタル系", "ありがとうを伝える")
-        val selected = allViews(root).filterIsInstance<TextView>().single { it.text.toString() == "メンタル系" }
+        assertNonBlank(activity, "メンタル", "ありがとうを伝える")
+        val selected = allViews(root).filterIsInstance<TextView>().single { it.text.toString() == "メンタル" }
         assertTrue(selected.isSelected)
         assertTrue(selected.height >= 48 * activity.resources.displayMetrics.density)
         shot(activity, "catalog_genre")
@@ -360,14 +380,14 @@ class MainActivityScreenTest {
     fun mirrorScreen_rendersNonBlank() {
         val activity = launch(obDone = true)
         clickTab(activity, "鏡")
-        assertNonBlank(activity, "わたしの積み重ね", "プロフィール", "ポイント")
+        assertNonBlank(activity, "積み重ね", "プロフィール", "ポイント")
         shot(activity, "mirror")
     }
 
     /** v0.15.0: the guide is reached from the catalog, not a tab. */
     private fun openGuide(activity: MainActivity) {
-        clickTab(activity, "チャレンジを選ぶ・変える")
-        clickTab(activity, "やり方図鑑を開く")
+        clickTab(activity, "チャレンジを選ぶ")
+        clickTab(activity, "やり方図鑑")
     }
 
     @Test
@@ -410,7 +430,7 @@ class MainActivityScreenTest {
         val activity = launch(obDone = true)
         clickTab(activity, "鏡")
         clickTab(activity, "プロフィール")
-        assertNonBlank(activity, "プロフィール", "ヘルスケア連携", "相棒のひとこと", "くわしく見る", "プライバシーポリシー")
+        assertNonBlank(activity, "プロフィール", "ヘルスケア連携", "相棒のひとこと", "プライバシーポリシー")
         shot(activity, "profile")
     }
 
@@ -423,7 +443,7 @@ class MainActivityScreenTest {
         val activity = launch(obDone = true)
         clickTab(activity, "鏡")
         clickTab(activity, "プロフィール")
-        clickTab(activity, "くわしく見る")
+        clickTab(activity, "相棒のひとこと")
         clickTab(activity, "状態を確認")
         val found = texts(activity.window.decorView)
         assertTrue("busy state must clear: $found", found.none { it.contains("確認中") })
@@ -442,7 +462,7 @@ class MainActivityScreenTest {
         val skyAt = found.indexOfFirst { it.contains("今日の空") }
         assertTrue("checklist heading missing: $found", listAt >= 0)
         assertTrue("sky card missing: $found", skyAt > listAt)
-        assertTrue("no stats on today: $found", found.none { it.contains("わたしの積み重ね") })
+        assertTrue("no stats on today: $found", found.none { it.contains("積み重ね") })
         shot(activity, "today")
     }
 
@@ -465,11 +485,11 @@ class MainActivityScreenTest {
         assertNonBlank(activity, "今日の空", "雨・18℃", "室内でできるやつを置いといたよ。")
         val root = activity.window.decorView
         val addBtn = allViews(root).filterIsInstance<Button>()
-            .firstOrNull { it.text.toString().startsWith("＋ ") }
+            .firstOrNull { it.contentDescription?.endsWith("を今日の分に足す") == true }
         assertTrue("sky add button not found (texts: ${texts(root)})", addBtn != null)
         addBtn!!.performClick()
         settle(root)
-        assertNonBlank(activity, "空のおすすめ", "おすすめは、今日の分に入ってるよ。")
+        assertNonBlank(activity, "空のおすすめ")
         val bonus = prefs.getStringSet("sky_bonus", emptySet()) ?: emptySet()
         assertTrue("bonus not stored: $bonus", bonus.any { it.endsWith("@$today") })
         val key = bonus.single { it.endsWith("@$today") }
@@ -657,7 +677,7 @@ class MainActivityScreenTest {
             val nav = allViews(root).filterIsInstance<Button>().first { it.text == "今日" }
             fun y(v: View) = IntArray(2).also { v.getLocationOnScreen(it) }[1]
             assertTrue(row.height > 0 && y(row) >= 0 && y(row) + row.height <= y(nav))
-            assertEquals(1, allViews(root).filterIsInstance<Button>().count { it.text == "窓をのぞく" })
+            assertEquals(1, allViews(root).count { it.isClickable && it.contentDescription == "窓をのぞく" })
             shot(activity, "compact_today")
         } finally {
             RuntimeEnvironment.setFontScale(1f)
@@ -669,7 +689,7 @@ class MainActivityScreenTest {
     fun skip_landsOnTodayWithTwoActionsAndGoal() {
         val activity = launch(obDone = false)
         clickTab(activity, "スキップ")
-        assertNonBlank(activity, "マイチャレンジ", "水をコップ1杯飲む", "好きな曲を1曲聴く", "目標の確認　自動")
+        assertNonBlank(activity, "マイチャレンジ", "水をコップ1杯飲む", "好きな曲を1曲聴く", "自動加点1ポイント")
         assertTrue(
             "catalog must not be the landing screen",
             texts(activity.window.decorView).none { it.contains("‹ 今日にもどる") },
@@ -730,9 +750,9 @@ class MainActivityScreenTest {
         RuntimeEnvironment.setFontScale(1.3f)
         try {
             val activity = launch(obDone = true)
-            clickTab(activity, "チャレンジを選ぶ・変える")
+            clickTab(activity, "チャレンジを選ぶ")
             val cards = allViews(activity.window.decorView).filter {
-                it.contentDescription?.toString()?.contains("ポイント") == true
+                it is ViewGroup && it.contentDescription?.toString()?.contains("ポイント") == true
             }
             assertTrue("no catalog cards", cards.isNotEmpty())
             val rows = cards.map { it.parent as android.view.ViewGroup }.distinct()
