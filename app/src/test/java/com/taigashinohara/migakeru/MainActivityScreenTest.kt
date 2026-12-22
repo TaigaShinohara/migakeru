@@ -192,6 +192,28 @@ class MainActivityScreenTest {
         }
     }
 
+    /** 文字1.3倍でも幅があれば、習慣アイコンと横並びの統計を保つ。 */
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun largerTextKeepsIconsAndColumnsWhenTheyFit() {
+        RuntimeEnvironment.setFontScale(1.3f)
+        try {
+            val activity = launch(obDone = true)
+            fun views() = allViews(activity.window.decorView)
+            assertTrue(views().any { it is ChallengeIconView })
+            shot(activity, "today_font_1_3")
+            clickTab(activity, "鏡")
+            fun top(prefix: String) = views().first { it.contentDescription?.startsWith(prefix) == true }.top
+            assertEquals(top("累計ポイント"), top("いまの連続"))
+            assertEquals(top("累計ポイント"), top("チャレンジ枠"))
+            views().filterIsInstance<ScrollView>().first().scrollTo(0, 420)
+            settle(activity.window.decorView)
+            shot(activity, "mirror_font_1_3")
+        } finally {
+            RuntimeEnvironment.setFontScale(1.0f)
+        }
+    }
+
     @Test
     fun mirrorScreen_weekNavigationReturnsToThisWeek() {
         val activity = launch(obDone = true)

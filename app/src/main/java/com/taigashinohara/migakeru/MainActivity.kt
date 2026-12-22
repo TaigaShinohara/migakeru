@@ -1395,6 +1395,9 @@ class MainActivity : Activity() {
      * [sentence] marks running Japanese text (explanations, greetings,
      * taglines) as opposed to a name or title; see [wrapByPhrase].
      */
+    /** 横並びでは文字が窮屈か。文字の倍率だけで決めると、幅に余裕のある端末まで縦に伸びる。 */
+    private val tightText get() = resources.configuration.run { screenWidthDp / fontScale < 270 }
+
     private fun label(
         text: String, size: Float, color: Int, bold: Boolean = false, sentence: Boolean = false,
         balance: Boolean = false,
@@ -2206,7 +2209,7 @@ class MainActivity : Activity() {
                 if (isStarter) mark.textSize = 13f
                 row.addView(mark)
                 val habitIcon = ChallengeIconView(this, item.id, drum.tint)
-                if (!largeText && !isStarter) {
+                if (!tightText && !isStarter) {
                     row.addView(habitIcon, LinearLayout.LayoutParams(dp(42), dp(42)).apply { leftMargin = dp(12) })
                 }
                 val texts = LinearLayout(this).apply {
@@ -2214,7 +2217,7 @@ class MainActivity : Activity() {
                     setPadding(dp(12), 0, 0, 0)
                 }
                 val name = label(
-                    if (isStarter) userGoal() else item.label, if (isStarter) 13f else 17f, ink,
+                    if (isStarter) userGoal() else item.label, if (isStarter) 13f else 17f, ink, sentence = isStarter,
                     bold = !isStarter, balance = bonus,
                 )
                 texts.addView(name)
@@ -2326,6 +2329,7 @@ class MainActivity : Activity() {
                     prefs.edit().remove("show_scoring_notice").apply()
                     showScreen(0)
                 }
+                notice.wrapByPhrase()
                 notice.contentDescription = "これまでの得点と頻度はそのまま。更新日からお試しになり、未達でも減りません。確認"
                 page.addView(notice, fullLp(10))
             }
@@ -2779,7 +2783,7 @@ class MainActivity : Activity() {
         val today = today()
         val monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
             .plusWeeks(weekOffset.toLong())
-        val largeText = resources.configuration.fontScale >= 1.3f
+        val fontScale = resources.configuration.fontScale
         return scrollPage { page ->
             // v0.15.0: the 鏡 is now the one home for everything that
             // shows accumulation (the old わたし screen's role), and
@@ -2797,7 +2801,7 @@ class MainActivity : Activity() {
             val meStreak = MigakeruLogic.currentStreak(doneAll, today)
             val bestStreak = MigakeruLogic.longestStreak(doneAll)
             val stats = LinearLayout(this).apply {
-                orientation = if (largeText) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+                orientation = if (tightText) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
                 background = card()
                 setPadding(dp(8), dp(14), dp(8), dp(14))
             }
@@ -2813,7 +2817,7 @@ class MainActivity : Activity() {
                     if (Build.VERSION.SDK_INT >= 28) isFallbackLineSpacing = false
                 }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
                 tile.addView(label(caption, 13f, subOnGlass), LinearLayout.LayoutParams(-2, -2))
-                stats.addView(tile, if (largeText) fullLp(8) else LinearLayout.LayoutParams(0, -2, 1f))
+                stats.addView(tile, if (tightText) fullLp(8) else LinearLayout.LayoutParams(0, -2, 1f))
                 return tile
             }
             stat(UiIcon.Kind.COIN, "${scoreTotal() + mirrorEarned}", "ポイント",
@@ -2890,7 +2894,7 @@ class MainActivity : Activity() {
                 val d = monday.plusDays(off.toLong())
                 val future = d.isAfter(today)
                 val dow = "月火水木金土日"[off]
-                val stackDay = largeText || setForDate(d).size * 27 + 235 > resources.configuration.screenWidthDp
+                val stackDay = setForDate(d).size * 27 + 75 + 160 * fontScale > resources.configuration.screenWidthDp
                 val row = LinearLayout(this).apply {
                     orientation = if (stackDay) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -2934,7 +2938,7 @@ class MainActivity : Activity() {
                             row.addView(label(signed(dayPt), 13f, subOnGlass, bold = true).apply {
                                 gravity = Gravity.END
                                 contentDescription = "${signed(dayPt)} pt"
-                            }, LinearLayout.LayoutParams(if (stackDay) -2 else dp(40), -2))
+                            }, LinearLayout.LayoutParams(if (stackDay) -2 else (dp(40) * fontScale).toInt(), -2))
                         }
                     } else {
                         val count = doneIds.size
