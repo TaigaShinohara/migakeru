@@ -349,15 +349,12 @@ class MigakeruLogicTest {
         assertEquals(1, MigakeruLogic.pointsOf("music"))
     }
 
-    /** v0.7.1: every catalog challenge has a colour and a cheer line. */
+    /** v0.7.1: every catalog challenge has a cheer line. */
     @Test
-    fun colorsAndTaglinesCoverCatalog() {
+    fun taglinesCoverCatalog() {
         for (item in MigakeruLogic.CATALOG) {
-            assertTrue("${item.id} has no colour", MigakeruLogic.COLORS.containsKey(item.id))
             assertTrue("${item.id} has no tagline", MigakeruLogic.taglineOf(item.id).isNotEmpty())
         }
-        // Colours are per challenge: all 49 distinct.
-        assertEquals(49, MigakeruLogic.CATALOG.map { MigakeruLogic.colorOf(it.id) }.toSet().size)
     }
 
     /** v0.10.0: genres are valid shelves and together cover the catalog. */

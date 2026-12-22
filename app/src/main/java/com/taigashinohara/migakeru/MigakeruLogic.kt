@@ -103,12 +103,6 @@ object MigakeruLogic {
 
     fun isCustomId(id: String): Boolean = id.startsWith(CUSTOM_ID_PREFIX)
 
-    fun customColorForPillar(pillar: String): Int = when (pillar) {
-        Item.KARADA -> 0xFF7043
-        Item.MITAME -> 0xEC407A
-        else -> 0x26C6DA
-    }
-
     fun sanitizeCustomLabel(raw: String): String =
         raw.replace("\r", "").replace("\n", " ").trim().take(CUSTOM_LABEL_MAX_LENGTH)
 
@@ -182,32 +176,6 @@ object MigakeruLogic {
     fun pointsOf(id: String, customs: List<CustomChallenge> = emptyList()): Int =
         POINTS[id] ?: customs.firstOrNull { it.id == id }?.points?.coerceIn(1, 5) ?: 1
 
-    /**
-     * v0.7.1: each challenge gets its own colour (0xRRGGBB) and a short
-     * cheer / benefit line, so picking from the catalog feels fun instead
-     * of administrative. Colours are per challenge, not per pillar — the
-     * catalog is meant to be colourful.
-     */
-    val COLORS: Map<String, Int> = mapOf(
-        "open_goal" to 0xD4AF37,
-        "kintore" to 0xEF5350, "walk" to 0x66BB6A, "protein" to 0xFFCA28, "bath" to 0x42A5F5,
-        "sleep_prep" to 0x7E57C2, "stretch" to 0x26A69A, "stairs" to 0xFF7043, "neckroll" to 0x5C6BC0,
-        "nails" to 0xEC407A, "skin" to 0x4FC3F7, "hair" to 0xAB47BC, "posture" to 0x9CCC65,
-        "clothes" to 0xFFA726, "brow" to 0xBCAAA4, "shoes" to 0xFF8A65, "scent" to 0xBA68C8,
-        "meditation" to 0x26C6DA, "journal" to 0xFFEE58, "phone_off" to 0x7C4DFF, "decide" to 0xFF5252,
-        "music" to 0xEA80FC, "breath" to 0x80DEEA, "sky" to 0x29B6F6, "thanks" to 0xF06292,
-        // v0.9.0 extras — all distinct from the first 24 and each other.
-        "squat" to 0x8D6E63, "pushup" to 0x78909C, "plank" to 0xD4E157, "radio" to 0xFFD740,
-        "water" to 0x40C4FF, "abs" to 0xFFAB40, "weigh" to 0xB2FF59, "eyes" to 0xA7FFEB,
-        "teeth" to 0xECEFF1, "smile" to 0xFFCC80, "sunscreen" to 0xFFE082, "lips" to 0xF48FB1,
-        "mirror_check" to 0x90CAF9, "deodorant" to 0xA5D6A7, "accessory" to 0xCE93D8, "iron" to 0xB39DDB,
-        "reading" to 0xFFECB3, "tidy" to 0xC5E1A5, "message" to 0x81D4FA, "laugh" to 0xFFF59D,
-        "sing" to 0xE1BEE7, "tea" to 0xA1887F, "declare" to 0xEF9A9A, "self_praise" to 0xF8BBD0,
-    )
-
-    fun colorOf(id: String, customs: List<CustomChallenge> = emptyList()): Int =
-        COLORS[id] ?: customs.firstOrNull { it.id == id }?.let { customColorForPillar(it.pillar) } ?: 0xD4AF37
-
     /** One cheer / benefit line per challenge, shown on its catalog card. */
     val TAGLINES: Map<String, String> = mapOf(
         "open_goal" to "開いた瞬間に、1つ完了",
@@ -276,37 +244,37 @@ object MigakeruLogic {
 
     val GENRES: List<Genre> = listOf(
         Genre(
-            "quick", "すぐできる系", "1ポイントの軽いものだけ。1分で終わる日にも",
+            "quick", "すぐできる", "1ポイントの軽いものだけ。1分で終わる日にも",
             listOf(
                 "open_goal", "neckroll", "skin", "hair", "scent", "music", "breath", "sky",
                 "water", "weigh", "eyes", "teeth", "lips", "accessory", "laugh", "tea",
             ),
         ),
         Genre(
-            "morning", "朝にいい系", "朝のひと手間で、一日の滑り出しをよくする",
+            "morning", "朝にいい", "朝のひと手間で、一日の滑り出しをよくする",
             listOf("sky", "water", "radio", "teeth", "mirror_check", "protein", "stretch", "breath"),
         ),
         Genre(
-            "move", "うごかす系", "体を動かすもの。運動不足の解消に",
+            "move", "うごかす", "体を動かすもの。運動不足の解消に",
             listOf(
                 "kintore", "walk", "stretch", "stairs", "posture", "neckroll",
                 "squat", "pushup", "plank", "radio", "abs",
             ),
         ),
         Genre(
-            "health", "ヘルスケアで自動チェックできる系",
+            "health", "自動チェック",
             "歩数・階数・体重・筋トレ・睡眠・瞑想の6項目。プロフィールから連携すると自動チェック",
             listOf("walk", "stairs", "weigh", "sleep_prep", "meditation", "kintore"),
         ),
         Genre(
-            "groom", "みためを整える系", "身だしなみと清潔感を上げるもの",
+            "groom", "みためを整える", "身だしなみと清潔感を上げるもの",
             listOf(
                 "nails", "skin", "hair", "posture", "clothes", "brow", "shoes", "scent",
                 "teeth", "smile", "sunscreen", "lips", "mirror_check", "deodorant", "accessory", "iron",
             ),
         ),
         Genre(
-            "mental", "メンタル系", "気持ちを整えるもの。「ありがとうを伝える」もここ",
+            "mental", "メンタル", "気持ちを整えるもの。「ありがとうを伝える」もここ",
             listOf(
                 "open_goal", "meditation", "journal", "phone_off", "decide", "music", "breath", "sky",
                 "thanks", "reading", "tidy", "message", "laugh", "sing", "tea",
@@ -314,7 +282,7 @@ object MigakeruLogic {
             ),
         ),
         Genre(
-            "night", "夜の仕上げ系", "寝る前のひと手間で、明日を軽くする",
+            "night", "夜の仕上げ", "寝る前のひと手間で、明日を軽くする",
             listOf("sleep_prep", "bath", "phone_off", "clothes", "journal", "stretch", "skin", "lips", "tea"),
         ),
     )

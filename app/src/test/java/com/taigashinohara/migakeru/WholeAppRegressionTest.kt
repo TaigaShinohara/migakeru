@@ -73,14 +73,25 @@ class WholeAppRegressionTest {
     }
 
     private fun MainActivity.click(text: String) {
-        val button = views(window.decorView).filterIsInstance<Button>()
-            .first { it.text.toString() == text && it.isShown }
+        val button = views(window.decorView).first {
+            it.isClickable && it.isShown &&
+                ((it as? Button)?.text?.toString() == text || it.contentDescription?.toString() == text)
+        }
         assertTrue(button.performClick())
         idle()
     }
 
+    private fun MainActivity.clickFirst(suffix: String) {
+        assertTrue(views(window.decorView).first {
+            it.isClickable && it.isShown && it.contentDescription?.endsWith(suffix) == true
+        }.performClick())
+        idle()
+    }
+
     private fun MainActivity.shows(text: String): Boolean =
-        views(window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains(text) && it.isShown }
+        views(window.decorView).any {
+            it.isShown && ((it as? TextView)?.text?.contains(text) == true || it.contentDescription?.contains(text) == true)
+        }
 
     private fun MainActivity.completionRow(): View = views(window.decorView).first {
         it.isClickable && it.contentDescription?.toString()?.startsWith("未完了：") == true
@@ -105,7 +116,7 @@ class WholeAppRegressionTest {
             prefs.getStringSet("ch_set", emptySet()),
         )
         assertEquals("quick", prefs.getString("catalog_genre", null))
-        activity.click("チャレンジを選ぶ・変える")
+        activity.click("チャレンジを選ぶ")
         assertTrue(activity.shows("水をコップ1杯飲む"))
         assertFalse(activity.shows("筋トレに行く"))
     }
@@ -193,7 +204,7 @@ class WholeAppRegressionTest {
         setUp()
         val controller = launch()
         val activity = controller.get()
-        activity.click("チャレンジを選ぶ・変える")
+        activity.click("チャレンジを選ぶ")
         fun selectDaily(button: Int) {
             activity.click("セット中の頻度・減点を確認")
             chooseOption(0)
@@ -226,10 +237,10 @@ class WholeAppRegressionTest {
         prefs.edit().putStringSet("ch_set", set).putString("catalog_genre", "quick")
             .putStringSet("done", set.map { "$it@$date" }.toSet()).apply()
         val activity = launch().get()
-        activity.click("チャレンジを選ぶ・変える")
+        activity.click("チャレンジを選ぶ")
         val records = completed()
         fun replace(button: Int) {
-            activity.click("入れ替える")
+            activity.clickFirst("を入れ替える")
             chooseOption(0)
             currentDialog().getButton(button).performClick()
             idle()
@@ -243,10 +254,10 @@ class WholeAppRegressionTest {
         assertEquals(1, (updated - set).size)
         assertEquals(records, completed())
         activity.click("鏡")
-        assertTrue(activity.shows("刺繍 2つ"))
+        assertTrue(activity.shows("刺繍2つ"))
         assertTrue(activity.shows("肩と首を回す"))
         assertTrue(activity.shows("水をコップ1杯飲む"))
-        activity.click("‹")
+        activity.click("前の日")
         assertFalse(activity.shows("肩と首を回す"))
     }
 
@@ -439,7 +450,7 @@ class WholeAppRegressionTest {
     fun starterChallengeCompletesOnOpen() {
         setUp(challenge = MigakeruLogic.OPEN_GOAL_ID)
         val activity = launch().get()
-        assertTrue(activity.shows("目標の確認　自動"))
+        assertTrue(activity.shows("自動加点1ポイント"))
         assertTrue(completed().contains("${MigakeruLogic.OPEN_GOAL_ID}@$date"))
     }
 
@@ -590,7 +601,7 @@ class WholeAppRegressionTest {
         val activity = controller.get()
         activity.click("鏡")
         assertTrue(activity.shows("卒業　" + MigakeruLogic.itemById("skin")!!.label))
-        activity.click("‹")
+        activity.click("前の日")
         val next = time.plusDays(1)
         activity.now = { next }
         controller.pause().resume()
@@ -633,7 +644,7 @@ class WholeAppRegressionTest {
         assertEquals(Item.MITAME, prefs.getString("ob_focus", ""))
 
         val refreshed = launch().get()
-        assertTrue(refreshed.shows("目標：夏までに姿勢と肌を整える"))
+        assertTrue(refreshed.shows("夏までに姿勢と肌を整える"))
     }
 
     @Test
