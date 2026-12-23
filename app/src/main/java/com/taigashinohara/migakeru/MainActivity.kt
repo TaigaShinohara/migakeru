@@ -72,13 +72,15 @@ class MainActivity : Activity() {
     // 色は意味で使い分ける（docs/ART_DIRECTION.md「色の役割」）。
     // 珊瑚・ミント・金は Drum.tint だけが持ち、カテゴリと「できた」を示す。
     // 操作・選択・見出し・得点は、ここにある温白と淡い青の明るさで分ける。
-    private val navy = 0xFF10132F.toInt()
-    private val navyLight = 0xFF21204A.toInt()
-    private val surface = 0xFF292D56.toInt()
-    private val line = 0xFF474E80.toInt()
-    private val ink = 0xFFFFF4E4.toInt()
-    private val subOnGlass = 0xFFDADDF8.toInt()
-    private val paleBlue = 0xFFC4C8E9.toInt()
+    private val navy by lazy { getColor(R.color.navy) }
+    private val navyLight by lazy { getColor(R.color.navy_light) }
+    private val surface by lazy { getColor(R.color.surface) }
+    private val line by lazy { getColor(R.color.line) }
+    private val ink by lazy { getColor(R.color.ink) }
+    private val subOnGlass by lazy { getColor(R.color.sub_on_glass) }
+    private val paleBlue by lazy { getColor(R.color.pale_blue) }
+    private val muted by lazy { getColor(R.color.muted) }
+    private val emptyLine by lazy { getColor(R.color.empty_line) }
 
     private lateinit var content: FrameLayout
     private lateinit var tabButtons: List<Button>
@@ -337,7 +339,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(48), dp(20), dp(24))
         }
-        page.addView(label("うまく開けなかった。", 22f, ink, bold = true, sentence = true))
+        page.addView(label("うまく開けなかった。", 24f, ink, bold = true, sentence = true))
         page.addView(
             label("もう一度開いてみて。それでも同じなら、「詳しく」を開いて、その内容を教えて。", 15f, paleBlue, sentence = true),
             fullLp(8),
@@ -761,69 +763,34 @@ class MainActivity : Activity() {
     private fun showCreateCustomDialog() {
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(4))
+            setPadding(dp(24), dp(12), dp(24), dp(4))
         }
-        val nameInput = EditText(this).apply {
-            hint = "例：英語を15分勉強する（24文字まで）"
-            setSingleLine(true)
-        }
+        form.addView(fieldLabel("名前（24文字まで）").apply { setPadding(0, 0, 0, dp(4)) })
+        val nameInput = inputField("例：英語を15分勉強する", "").apply { setSingleLine(true) }
         form.addView(nameInput)
 
-        val pillarHeader = TextView(this).apply {
-            text = "カテゴリ"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, dp(12), 0, dp(4))
-        }
-        form.addView(pillarHeader)
+        form.addView(fieldLabel("カテゴリ"))
         val pillars = listOf(Item.KARADA, Item.MITAME, Item.KOKORO)
         val pillarGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
         pillars.forEachIndexed { idx, p ->
-            val rb = RadioButton(this).apply {
-                id = View.generateViewId()
-                text = p
-                isChecked = idx == 0
-            }
-            pillarGroup.addView(rb)
+            pillarGroup.addView(choice(p, p, idx == 0), LinearLayout.LayoutParams(0, -2, 1f))
         }
         form.addView(pillarGroup)
 
-        val ptHeader = TextView(this).apply {
-            text = "ポイント（続けやすさの目安）"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, dp(12), 0, dp(4))
-        }
-        form.addView(ptHeader)
+        form.addView(fieldLabel("ポイント（続けやすさの目安）"))
         val ptGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
         (1..5).forEach { pt ->
-            val rb = RadioButton(this).apply {
-                id = View.generateViewId()
-                text = "${pt}pt"
-                tag = pt
-                isChecked = pt == 2
-            }
-            ptGroup.addView(rb)
+            ptGroup.addView(
+                choice("$pt", pt, pt == 2).apply { contentDescription = "$pt pt" }, LinearLayout.LayoutParams(0, -2, 1f),
+            )
         }
         form.addView(ptGroup)
 
-        val freqHeader = TextView(this).apply {
-            text = "頻度"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, dp(12), 0, dp(4))
-        }
-        form.addView(freqHeader)
+        form.addView(fieldLabel("頻度"))
         val presets = MigakeruLogic.SCHEDULE_PRESETS
         val freqGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
         presets.forEachIndexed { idx, (label, _) ->
-            val rb = RadioButton(this).apply {
-                id = View.generateViewId()
-                text = label
-                tag = idx
-                isChecked = idx == 0
-            }
-            freqGroup.addView(rb)
+            freqGroup.addView(choice(label, idx, idx == 0))
         }
         form.addView(freqGroup)
 
@@ -836,7 +803,7 @@ class MainActivity : Activity() {
                 val raw = nameInput.text?.toString().orEmpty()
                 val chosenPillar = (0 until pillarGroup.childCount)
                     .map { pillarGroup.getChildAt(it) as RadioButton }
-                    .firstOrNull { it.isChecked }?.text?.toString() ?: Item.KARADA
+                    .firstOrNull { it.isChecked }?.tag as? String ?: Item.KARADA
                 val chosenPts = (0 until ptGroup.childCount)
                     .map { ptGroup.getChildAt(it) as RadioButton }
                     .firstOrNull { it.isChecked }?.tag as? Int ?: 2
@@ -1270,6 +1237,40 @@ class MainActivity : Activity() {
         if (focused) setStroke(dp(2), ink) else setStroke(dp(1), Color.argb(90, 255, 255, 255))
     }
 
+    /** 1行の入力欄。画面でもダイアログでも同じ見た目にする。 */
+    private fun inputField(hint: String, value: String) = EditText(this).apply {
+        this.hint = hint
+        textSize = 15f
+        setText(value)
+        setTextColor(ink)
+        setHintTextColor(subOnGlass)
+        background = inputSurface(false)
+        setPadding(dp(16), dp(12), dp(16), dp(12))
+        minimumHeight = dp(48)
+        setOnFocusChangeListener { v, hasFocus -> v.background = inputSurface(hasFocus) }
+    }
+
+    /** 2行ある候補どうしがくっついて読めないので、間を空ける。 */
+    private fun AlertDialog.spaceItems() = listView?.run {
+        divider = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+        dividerHeight = dp(12)
+    }
+
+    /** 入力ダイアログの項目名。 */
+    private fun fieldLabel(text: String) = label(text, 13f, subOnGlass, bold = true).apply {
+        setPadding(0, dp(16), 0, dp(4))
+    }
+
+    private fun choice(text: CharSequence, value: Any?, checked: Boolean) = RadioButton(this).apply {
+        id = View.generateViewId()
+        this.text = text
+        tag = value
+        textSize = 15f
+        setTextColor(ink)
+        minimumHeight = dp(48)
+        isChecked = checked
+    }
+
     /** Press state: dip alpha while touched (quality.md state completeness). */
     private fun pressable(v: View) {
         v.setOnTouchListener { view, e ->
@@ -1368,18 +1369,23 @@ class MainActivity : Activity() {
         text = if (done) "✓" else ""
         background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            if (done) setColor(color) else setStroke(dp(2), 0xFF8C93C4.toInt())
+            if (done) setColor(color) else setStroke(dp(2), emptyLine)
         }
     }
 
     private fun opaque(rgb: Int) = rgb or Color.BLACK
+
+    /** ボタンの中のカテゴリ名。印だけに色を付ける。 */
+    private fun pillarMark(drum: Drum, text: String, gap: String = "　") = android.text.SpannableString("${drum.symbol}$gap$text").apply {
+        setSpan(android.text.style.ForegroundColorSpan(opaque(drum.tint)), 0, drum.symbol.length, 0)
+    }
 
     /** カテゴリの見出し。洗濯機の窓と同じ印と色。 */
     private fun pillarHeading(pillar: String): View {
         val drum = Drum.forPillar(pillar)
         return LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(label(drum.symbol, 20f, opaque(drum.tint)).apply {
+            addView(label(drum.symbol, 17f, opaque(drum.tint)).apply {
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             })
             addView(label(pillar, 17f, ink, bold = true).apply {
@@ -1489,7 +1495,7 @@ class MainActivity : Activity() {
             b.isSelected = selected
             b.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             // 現在地は明るさで示す。塗りの温白は主要ボタンに残しておく。
-            val color = if (selected) ink else 0xFFA9AEDB.toInt()
+            val color = if (selected) ink else muted
             b.setTextColor(color)
             b.setCompoundDrawablesRelativeWithIntrinsicBounds(
                 icon(if (i == 0) UiIcon.Kind.CHECK else UiIcon.Kind.MIRROR, color, 20), null, null, null,
@@ -1720,34 +1726,41 @@ class MainActivity : Activity() {
         typeface = Typeface.DEFAULT_BOLD
         background = card()
         setPadding(dp(16), dp(16), dp(16), dp(16))
+        pressable(this)
         setOnClickListener { v -> onClick(v) }
     }
 
     private fun buildObPage(page: LinearLayout, idx: Int) {
         when (idx) {
             0 -> { // フック
-                page.addView(label("何度でも、新しい自分を着ていこう。", 26f, ink, bold = true, sentence = true))
+                page.addView(label("何度でも、新しい自分を着ていこう。", 24f, ink, bold = true, sentence = true))
                 page.addView(LaundryView(this, LaundryView.Place.SHOP, Drum.entries.associateWith { 1 }), fullLp(24))
                 page.addView(label(MigakeruLogic.DEFAULT_USER_GOAL, 17f, ink, sentence = true), fullLp(18))
                 // できたこと → 窓に景色 → 屋上の服、を絵の順番で伝える。
-                val largeText = resources.configuration.fontScale >= 1.3f
-                val flow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                val flow = LinearLayout(this).apply {
+                    orientation = if (tightText) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
                 listOf(
                     UiIcon.Kind.CHECK to "できた", UiIcon.Kind.WASHER to "窓に景色", UiIcon.Kind.SHIRT to "屋上に服",
                 ).forEachIndexed { i, (kind, text) ->
+                    if (tightText) {
+                        flow.addView(iconLine(kind, text), fullLp(if (i == 0) 0 else 12))
+                        return@forEachIndexed
+                    }
                     if (i > 0) flow.addView(iconView(UiIcon.Kind.NEXT, line, 18))
                     flow.addView(LinearLayout(this).apply {
                         orientation = LinearLayout.VERTICAL
                         gravity = Gravity.CENTER_HORIZONTAL
                         addView(iconView(kind, ink, 32))
-                        addView(label(text, if (largeText) 11f else 13f, subOnGlass).apply { gravity = Gravity.CENTER })
+                        addView(label(text, 13f, subOnGlass).apply { gravity = Gravity.CENTER })
                     }, LinearLayout.LayoutParams(0, -2, 1f))
                 }
                 page.addView(flow, fullLp(24))
                 page.addView(primaryButton("次へ") { renderObPage(1) }, fullLp(32))
             }
             1 -> { // 選択（1問だけ・3択・3つ目は逃げ道）
-                page.addView(label("今いちばん気になるのは？", 26f, ink, bold = true, sentence = true))
+                page.addView(label("今いちばん気になるのは？", 24f, ink, bold = true, sentence = true))
                 val praise = label("", 15f, ink, bold = true).apply { alpha = 0f }
                 var chosen = false
                 fun choose(v: View, pillar: String?) {
@@ -1764,15 +1777,13 @@ class MainActivity : Activity() {
                     "からだを整えたい" to Item.KARADA, "見た目を整えたい" to Item.MITAME, "気持ちを整えたい" to Item.KOKORO,
                 )) {
                     val drum = Drum.forPillar(pillar)
-                    page.addView(choiceButton(android.text.SpannableString("${drum.symbol}　$text").apply {
-                        setSpan(android.text.style.ForegroundColorSpan(opaque(drum.tint)), 0, drum.symbol.length, 0)
-                    }) { v -> choose(v, pillar) }.apply { contentDescription = text }, fullLp(if (drum == Drum.SUN) 24 else 12))
+                    page.addView(choiceButton(pillarMark(drum, text)) { v -> choose(v, pillar) }.apply { contentDescription = text }, fullLp(if (drum == Drum.SUN) 24 else 12))
                 }
                 page.addView(choiceButton("まだわからない") { v -> choose(v, null) }, fullLp(12))
                 page.addView(praise, fullLp(24))
             }
             2 -> {
-                page.addView(label("自分のペースで選ぶ。", 26f, ink, bold = true, sentence = true))
+                page.addView(label("自分のペースで選ぶ。", 24f, ink, bold = true, sentence = true))
                 val first = obFocus?.let { "${it}を多めに、やさしい習慣を2つ" } ?: "はじめに、やさしい習慣を2つ"
                 page.addView(iconLine(UiIcon.Kind.CHECK, first), fullLp(24))
                 page.addView(iconLine(UiIcon.Kind.COIN, "お試し中は加点だけ。休んでも減りません"), fullLp(16))
@@ -1785,7 +1796,7 @@ class MainActivity : Activity() {
                 // pillar (no focus -> からだ） — a gentle first completion.
                 val item = MigakeruLogic.trialItem(obFocus)
                 val drum = Drum.forPillar(item.pillar)
-                page.addView(label("試しに、タップしてみて。", 26f, ink, bold = true, sentence = true))
+                page.addView(label("試しに、タップしてみて。", 24f, ink, bold = true, sentence = true))
                 page.addView(label("本物の記録になるよ", 15f, paleBlue, sentence = true), fullLp(8))
                 val praise = label("", 15f, ink, bold = true).apply { alpha = 0f }
                 var trialDone = isDone(item.id, today)
@@ -1837,7 +1848,7 @@ class MainActivity : Activity() {
                 page.addView(later, fullLp(24))
             }
             else -> { // 接続
-                page.addView(label("今日の予定を、用意したよ。", 26f, ink, bold = true, sentence = true))
+                page.addView(label("今日の予定を、用意したよ。", 24f, ink, bold = true, sentence = true))
                 page.addView(label("あとから変えられる", 15f, paleBlue, sentence = true), fullLp(8))
                 page.addView(LaundryView(this, LaundryView.Place.SHOP, Drum.entries.associateWith { 1 }), fullLp(24))
                 page.addView(primaryButton("今日をはじめる") { finishOnboarding() }, fullLp(32))
@@ -1855,21 +1866,20 @@ class MainActivity : Activity() {
         page.addView(label(kind.sea, 24f, ink, bold = true), fullLp(10))
         page.addView(label("${kind.pillar}　今日 ${counts.getOrDefault(kind, 0)}件", 15f, paleBlue), fullLp(6))
         val choices = LinearLayout(this).apply {
-            orientation = if (resources.configuration.fontScale >= 1.4f) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            orientation = if (resources.configuration.run { screenWidthDp / fontScale < 300 }) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
         }
         for (option in Drum.entries) {
-            val button = ghostButton("${option.symbol} ${option.pillar}") {
+            val button = ghostButton("") {
                 selectedDrum = option
                 showScreen(7)
             }
+            // 色はカテゴリの印だけ。選択は、カタログのカードと同じ温白の枠で示す。
+            button.text = pillarMark(option, option.pillar, " ")
             button.contentDescription = option.pillar
             button.isSelected = option == kind
             if (button.isSelected) {
-                button.setTextColor(navy)
-                button.background = GradientDrawable().apply {
-                    setColor(opaque(option.tint))
-                    cornerRadius = surfaceRadius
-                }
+                button.typeface = Typeface.DEFAULT_BOLD
+                button.background = card(selected = true)
             }
             val lp = if (choices.orientation == LinearLayout.HORIZONTAL) {
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -1888,7 +1898,7 @@ class MainActivity : Activity() {
     private fun roofPanel(today: LocalDate): View {
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val controls = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        val title = label("", 15f, ink, bold = true).apply { gravity = Gravity.CENTER }
+        val title = label("", 17f, ink, bold = true).apply { gravity = Gravity.CENTER }
         val days = SegmentView(this)
         val garments = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2043,7 +2053,7 @@ class MainActivity : Activity() {
 
             // At a large font the title takes the whole line; the date, the
             // window button and the ring share the next one, so nothing clips.
-            val title = label("マイチャレンジ", if (compact) 18f else 24f, ink, bold = true)
+            val title = label("マイチャレンジ", if (compact) 17f else 24f, ink, bold = true)
             ViewCompat.setAccessibilityHeading(title, true)
             val dow = "月火水木金土日"[today.dayOfWeek.value - 1]
             val dateText = label("${today.monthValue}月${today.dayOfMonth}日（$dow）", 13f, paleBlue)
@@ -2399,10 +2409,10 @@ class MainActivity : Activity() {
             return accCard
         }
         val total = LinearLayout(this).apply { gravity = Gravity.BOTTOM }
-        total.addView(label("$ownCount", 32f, ink, bold = true).apply { contentDescription = "累計 $ownCount 回できた" })
-        total.addView(label(" 回", 15f, subOnGlass).apply { setPadding(0, 0, dp(14), dp(5)) })
+        total.addView(label("$ownCount", 24f, ink, bold = true).apply { contentDescription = "累計 $ownCount 回できた" })
+        total.addView(label(" 回", 15f, subOnGlass).apply { setPadding(0, 0, dp(14), dp(2)) })
         total.addView(coinLabel("${MigakeruLogic.earnedPoints(doneAll, historicalChallenges())}", 15f).apply {
-            setPadding(0, 0, 0, dp(5))
+            setPadding(0, 0, 0, dp(2))
         })
         accCard.addView(total)
         val cumulative = MigakeruLogic.cumulativeSeries(doneAll, today, 30)
@@ -2438,7 +2448,7 @@ class MainActivity : Activity() {
         val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         fun heading(kind: UiIcon.Kind) {
             head.addView(iconView(kind))
-            head.addView(label("今日の空", 15f, ink, bold = true).apply { setPadding(dp(10), 0, 0, 0) })
+            head.addView(label("今日の空", 17f, ink, bold = true).apply { setPadding(dp(10), 0, 0, 0) })
             head.addView(spacer())
             box.addView(head)
         }
@@ -2547,7 +2557,7 @@ class MainActivity : Activity() {
                     }
                     AlertDialog.Builder(this).setTitle("変更する習慣を選ぶ")
                         .setItems(labels.toTypedArray()) { _, i -> showScheduleDialog(selected[i]) }
-                        .setNegativeButton("閉じる", null).show()
+                        .setNegativeButton("閉じる", null).show().spaceItems()
                 })
             }
             page.addView(slotHead, fullLp(16))
@@ -2560,7 +2570,7 @@ class MainActivity : Activity() {
                 val view = if (item != null) ChallengeIconView(this, item.id, Drum.forPillar(item.pillar).tint) else View(this).apply {
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.OVAL
-                        setStroke(dp(2), 0xFF8C93C4.toInt(), dp(4).toFloat(), dp(3).toFloat())
+                        setStroke(dp(2), emptyLine, dp(4).toFloat(), dp(3).toFloat())
                     }
                 }
                 slotStrip.addView(view, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(8) })
@@ -2597,7 +2607,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("「${incoming.label}」と入れ替える習慣")
             .setItems(labels.toTypedArray()) { _, index -> confirmSetChange(candidates[index], incoming) }
-            .setNegativeButton("キャンセル", null).show()
+            .setNegativeButton("キャンセル", null).show().spaceItems()
     }
 
     private fun confirmSetChange(outgoing: Item, incoming: Item? = null) {
@@ -2636,10 +2646,13 @@ class MainActivity : Activity() {
             }.setNegativeButton("キャンセル", null).show()
     }
 
+    private val catalogColumns
+        get() = if (resources.configuration.fontScale >= 1.3f || resources.configuration.screenWidthDp < 360) 1 else 2
+
     private fun addCardGrid(page: LinearLayout, items: List<Item>, setIds: List<String>, slots: Int) {
         val schedules = challengeSchedules()
         // At a larger font the two-column cards get too narrow to read a name.
-        val columns = if (resources.configuration.fontScale >= 1.3f || resources.configuration.screenWidthDp < 360) 1 else 2
+        val columns = catalogColumns
         for (pair in items.chunked(columns)) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             pair.forEachIndexed { idx, item ->
@@ -2684,7 +2697,7 @@ class MainActivity : Activity() {
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(if (selected) navy else ink)
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(16).toFloat()
+                    cornerRadius = surfaceRadius
                     if (selected) {
                         setColor(ink)
                     } else {
@@ -2761,7 +2774,7 @@ class MainActivity : Activity() {
         cardView.addView(top)
         // 2-column card: compact type & fixed 2dp extra line spacing prevent
         // awkward line breaks and excessive vertical gaps.
-        cardView.addView(label(item.label, 15f, ink, bold = true).apply {
+        cardView.addView(label(item.label, if (catalogColumns == 1) 17f else 15f, ink, bold = true).apply {
             setLineSpacing(dp(2).toFloat(), 1f)
         }, fullLp(8))
         cardView.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
@@ -2820,7 +2833,7 @@ class MainActivity : Activity() {
                     contentDescription = description
                 }
                 tile.addView(iconView(kind))
-                tile.addView(label(value, 20f, ink, bold = true).apply {
+                tile.addView(label(value, 17f, ink, bold = true).apply {
                     // 「日」が付く数字だけ行が高くならないよう、3つの高さを揃える。
                     if (Build.VERSION.SDK_INT >= 28) isFallbackLineSpacing = false
                 }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
@@ -2908,7 +2921,7 @@ class MainActivity : Activity() {
                     gravity = Gravity.CENTER_VERTICAL
                     setPadding(0, dp(4), 0, dp(4))
                 }
-                row.addView(label("$dow　${d.dayOfMonth}", 15f, if (future) 0xFF8C93C4.toInt() else ink, bold = d == today).apply {
+                row.addView(label("$dow　${d.dayOfMonth}", 15f, if (future) muted else ink, bold = d == today).apply {
                     contentDescription = "${d.monthValue}月${d.dayOfMonth}日（$dow）" + if (future) "、これから" else ""
                 })
                 if (!stackDay) row.addView(spacer())
@@ -3013,16 +3026,8 @@ class MainActivity : Activity() {
                     showScreen(1)
                 }.apply { if (text == savedJournal) contentDescription = "今週の一言：$savedJournal" }, fullLp(12))
             } else {
-                val edit = EditText(this).apply {
-                    hint = "この週の一言（1行でいい）"
-                    textSize = 15f
-                    setText(draft ?: savedJournal)
+                val edit = inputField("この週の一言（1行でいい）", draft ?: savedJournal).apply {
                     doAfterTextChanged { journalDrafts[jKey] = it?.toString().orEmpty() }
-                    setTextColor(ink)
-                    setHintTextColor(subOnGlass)
-                    background = inputSurface(false)
-                    setPadding(dp(16), dp(12), dp(16), dp(12))
-                    setOnFocusChangeListener { v, hasFocus -> v.background = inputSurface(hasFocus) }
                 }
                 page.addView(edit, fullLp(12))
                 page.addView(primaryButton("一言を残す") {
@@ -3052,7 +3057,7 @@ class MainActivity : Activity() {
                         ShopDetail(this, ShopDetail.Kind.FOLDED),
                         LinearLayout.LayoutParams(dp(40), dp(34)),
                     )
-                    box.addView(label(item.label, 15f, ink, bold = true).apply {
+                    box.addView(label(item.label, 17f, ink, bold = true).apply {
                         setPadding(dp(10), 0, 0, 0)
                         contentDescription = "卒業　${item.label}"
                     })
@@ -3277,33 +3282,19 @@ class MainActivity : Activity() {
     private fun showEditGoalDialog() {
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(4))
+            setPadding(dp(24), dp(12), dp(24), dp(4))
         }
-        val goalInput = EditText(this).apply {
-            hint = MigakeruLogic.DEFAULT_USER_GOAL
-            setText(prefs.getString("user_goal", "").orEmpty())
+        val goalInput = inputField(MigakeruLogic.DEFAULT_USER_GOAL, prefs.getString("user_goal", "").orEmpty()).apply {
             setSingleLine(true)
         }
         form.addView(goalInput)
 
-        val focusHeader = TextView(this).apply {
-            text = "いまの重心（カタログの上位に並びます）"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, dp(12), 0, dp(4))
-        }
-        form.addView(focusHeader)
+        form.addView(fieldLabel("いまの重心（カタログの上位に並びます）"))
         val currentFocus = prefs.getString("ob_focus", null)?.takeIf { it.isNotEmpty() }
         val options = listOf(null to "指定なし", Item.KARADA to Item.KARADA, Item.MITAME to Item.MITAME, Item.KOKORO to Item.KOKORO)
         val group = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
         options.forEach { (value, labelText) ->
-            val rb = RadioButton(this).apply {
-                id = View.generateViewId()
-                text = labelText
-                tag = value
-                isChecked = value == currentFocus
-            }
-            group.addView(rb)
+            group.addView(choice(labelText, value, value == currentFocus))
         }
         form.addView(group)
 
@@ -3339,7 +3330,7 @@ class MainActivity : Activity() {
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(4), dp(8), dp(4))
-            addView(label(title, 15f, ink, bold = true))
+            addView(label(title, 17f, ink, bold = true))
             if (sub != null) addView(label(sub, 13f, subOnGlass, sentence = true))
         }
         row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
