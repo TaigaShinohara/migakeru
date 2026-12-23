@@ -771,9 +771,14 @@ class MainActivity : Activity() {
 
         form.addView(fieldLabel("カテゴリ"))
         val pillars = listOf(Item.KARADA, Item.MITAME, Item.KOKORO)
-        val pillarGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val pillarGroup = RadioGroup(this).apply {
+            orientation = if (tightChoices) RadioGroup.VERTICAL else RadioGroup.HORIZONTAL
+        }
         pillars.forEachIndexed { idx, p ->
-            pillarGroup.addView(choice(p, p, idx == 0), LinearLayout.LayoutParams(0, -2, 1f))
+            pillarGroup.addView(
+                choice(p, p, idx == 0),
+                if (tightChoices) fullLp(0) else LinearLayout.LayoutParams(0, -2, 1f),
+            )
         }
         form.addView(pillarGroup)
 
@@ -1257,7 +1262,7 @@ class MainActivity : Activity() {
     }
 
     /** 入力ダイアログの項目名。 */
-    private fun fieldLabel(text: String) = label(text, 13f, subOnGlass, bold = true).apply {
+    private fun fieldLabel(text: String) = label(text, 13f, subOnGlass, bold = true, sentence = true).apply {
         setPadding(0, dp(16), 0, dp(4))
     }
 
@@ -1403,6 +1408,9 @@ class MainActivity : Activity() {
      */
     /** 横並びでは文字が窮屈か。文字の倍率だけで決めると、幅に余裕のある端末まで縦に伸びる。 */
     private val tightText get() = resources.configuration.run { screenWidthDp / fontScale < 270 }
+
+    /** カテゴリ名の3択を横に並べると、名前が途中で折れる幅か。 */
+    private val tightChoices get() = resources.configuration.run { screenWidthDp / fontScale < 300 }
 
     private fun label(
         text: String, size: Float, color: Int, bold: Boolean = false, sentence: Boolean = false,
@@ -1866,7 +1874,7 @@ class MainActivity : Activity() {
         page.addView(label(kind.sea, 24f, ink, bold = true), fullLp(10))
         page.addView(label("${kind.pillar}　今日 ${counts.getOrDefault(kind, 0)}件", 15f, paleBlue), fullLp(6))
         val choices = LinearLayout(this).apply {
-            orientation = if (resources.configuration.run { screenWidthDp / fontScale < 300 }) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            orientation = if (tightChoices) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
         }
         for (option in Drum.entries) {
             val button = ghostButton("") {

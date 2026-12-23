@@ -809,6 +809,24 @@ class MainActivityScreenTest {
         shot(launch(obDone = false), "onboarding_large_font")
     }
 
+    /** 360dp・1.3倍では、横並びだとカテゴリ名が「から／だ」と折れる。 */
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp", fontScale = 1.3f)
+    fun dialogs_narrowWithLargerFont() {
+        val activity = launch(obDone = true)
+        clickTab(activity, "チャレンジを選ぶ")
+        clickTab(activity, "習慣をつくる")
+        dialogShot("dialog_create_narrow")
+        val names = allViews(ShadowAlertDialog.getLatestDialog().window!!.decorView)
+            .filterIsInstance<android.widget.RadioButton>().filter { it.text.toString() in listOf(Item.KARADA, Item.MITAME, Item.KOKORO) }
+        assertEquals(3, names.size)
+        names.forEach { assertEquals("${it.text} が折れている", 1, it.lineCount) }
+        clickTab(activity, "鏡")
+        clickTab(activity, "プロフィール")
+        clickTab(activity, "目標")
+        dialogShot("dialog_goal_narrow")
+    }
+
     @Test
     fun privacyPolicy_followsTheArtDirection() {
         val activity = Robolectric.buildActivity(PermissionsRationaleActivity::class.java).setup().get()
