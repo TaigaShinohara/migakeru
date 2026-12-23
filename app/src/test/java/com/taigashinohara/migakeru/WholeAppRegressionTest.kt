@@ -429,7 +429,7 @@ class WholeAppRegressionTest {
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
         activity.click("完了を試す")
         val trial = views(activity.window.decorView).first {
-            it.isClickable && it.contentDescription?.toString() == "肩と首を回す"
+            it.isClickable && it.contentDescription?.toString() == "未完了：肩と首を回す"
         }
         trial.performClick()
         val record = completed().single()
