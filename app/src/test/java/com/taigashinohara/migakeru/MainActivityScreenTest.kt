@@ -144,6 +144,21 @@ class MainActivityScreenTest {
         shot(activity, "onboarding_entry")
     }
 
+    @Test
+    fun onboardingTrial_offersOnlyTheNextStepOnceDone() {
+        val activity = launch(obDone = false)
+        fun visible(text: String) =
+            allViews(activity.window.decorView).any { it is Button && it.isShown && it.text.toString() == text }
+        clickTab(activity, "次へ")
+        assertTrue("page must not be an unnamed tap target", allViews(activity.window.decorView).none { it is ScrollView && it.isClickable })
+        clickTab(activity, "見た目を整えたい")
+        shadowOf(Looper.getMainLooper()).idleFor(3, TimeUnit.SECONDS)
+        clickTab(activity, "完了を試す")
+        assertTrue(visible("あとで試す") && !visible("次へ"))
+        clickTab(activity, MigakeruLogic.trialItem(Item.MITAME).label)
+        assertTrue(!visible("あとで試す") && visible("次へ"))
+    }
+
     /** Sentences break at phrases and balance their lines, whatever the
      *  device locale: no "午後|も…" mid-phrase break, no one-character tail
      *  such as "置けるよ|。" (seen on a real device in the sky invitation).

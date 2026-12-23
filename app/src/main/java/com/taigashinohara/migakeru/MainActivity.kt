@@ -1606,6 +1606,8 @@ class MainActivity : Activity() {
             // A tap during the praise pause cuts straight to the next page.
             if (pendingAdvance != null) firePendingAdvance()
         }
+        // 待ち時間だけ押せる。普段から押せると、読み上げで名前のない項目になる。
+        scroll.isClickable = false
         obContainer.removeAllViews()
         obContainer.addView(scroll, FrameLayout.LayoutParams(-1, -1))
         // Staggered entry: headline -> visual -> the rest.
@@ -1669,6 +1671,7 @@ class MainActivity : Activity() {
             renderObPage(next)
         }
         pendingAdvance = r
+        obContainer.getChildAt(0)?.isClickable = true
         obHandler.postDelayed(r, delayMs)
     }
 
@@ -1744,7 +1747,7 @@ class MainActivity : Activity() {
                 page.addView(primaryButton("次へ") { renderObPage(1) }, fullLp(32))
             }
             1 -> { // 選択（1問だけ・3択・3つ目は逃げ道）
-                page.addView(label("今いちばん気になるのは？", 26f, ink, bold = true))
+                page.addView(label("今いちばん気になるのは？", 26f, ink, bold = true, sentence = true))
                 val praise = label("", 15f, ink, bold = true).apply { alpha = 0f }
                 var chosen = false
                 fun choose(v: View, pillar: String?) {
@@ -1802,6 +1805,9 @@ class MainActivity : Activity() {
                 val next = primaryButton("次へ") { renderObPage(OB_TOTAL - 1) }.apply {
                     visibility = if (trialDone) View.VISIBLE else View.GONE
                 }
+                val later = ghostButton("あとで試す") { finishOnboarding(quiet = true) }.apply {
+                    visibility = if (trialDone) View.GONE else View.VISIBLE
+                }
                 pressable(row)
                 row.setOnClickListener { v ->
                     if (!isCurrentDate(today)) return@setOnClickListener
@@ -1816,6 +1822,7 @@ class MainActivity : Activity() {
                         .putString("ob_trial_date", today.toString())
                         .apply()
                     next.visibility = View.VISIBLE
+                    later.visibility = View.GONE
                     mark.setChecked(true, opaque(drum.tint))
                     habitIcon.filled = true
                     bounce(v)
@@ -1826,7 +1833,7 @@ class MainActivity : Activity() {
                 page.addView(row, fullLp(24))
                 page.addView(praise, fullLp(16))
                 page.addView(next, fullLp(16))
-                page.addView(ghostButton("あとで試す") { finishOnboarding(quiet = true) }, fullLp(24))
+                page.addView(later, fullLp(24))
             }
             else -> { // 接続
                 page.addView(label("今日の予定を、用意したよ。", 26f, ink, bold = true, sentence = true))
