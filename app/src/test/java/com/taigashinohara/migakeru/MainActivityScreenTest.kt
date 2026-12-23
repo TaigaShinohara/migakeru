@@ -754,6 +754,88 @@ class MainActivityScreenTest {
         assertNonBlank(activity, "今日の分は、まだない")
     }
 
+    private fun dialogShot(name: String) {
+        val decor = ShadowAlertDialog.getLatestDialog().window!!.decorView
+        settle(decor)
+        // View の撮影は画面本体の中しか探さないので、ダイアログは描いた絵を渡す。
+        val image = android.graphics.Bitmap.createBitmap(decor.width, decor.height, android.graphics.Bitmap.Config.ARGB_8888)
+        decor.draw(android.graphics.Canvas(image).apply { drawColor(0xFF10132F.toInt()) })
+        image.captureRoboImage(File("src/test/screenshots/$name.png"), shotOptions)
+    }
+
+    /** ダイアログも画面と同じ色と丸みで出る。端末標準の灰色と青緑には戻さない。 */
+    @Test
+    fun dialogs_followTheArtDirection() {
+        val activity = launch(obDone = true)
+        clickTab(activity, "チャレンジを選ぶ")
+        clickTab(activity, "習慣をつくる")
+        dialogShot("dialog_create")
+        clickTab(activity, "セット中の頻度・減点を確認")
+        dialogShot("dialog_list")
+        clickTab(activity, "鏡")
+        clickTab(activity, "プロフィール")
+        clickTab(activity, "目標")
+        dialogShot("dialog_goal")
+        MainActivity::class.java.getDeclaredMethod("showReminderTimePicker").apply { isAccessible = true }.invoke(activity)
+        dialogShot("dialog_time")
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w411dp-h915dp", fontScale = 1.3f)
+    fun createDialog_largerFont() {
+        val activity = launch(obDone = true)
+        clickTab(activity, "チャレンジを選ぶ")
+        clickTab(activity, "習慣をつくる")
+        dialogShot("dialog_create_font_1_3")
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w411dp-h915dp", fontScale = 1.3f)
+    fun otherScreens_largerFont() {
+        val activity = launch(obDone = true)
+        clickTab(activity, "窓をのぞく")
+        shot(activity, "drum_font_1_3")
+        clickTab(activity, "今日")
+        clickTab(activity, "チャレンジを選ぶ")
+        shot(activity, "catalog_font_1_3")
+        clickTab(activity, "鏡")
+        clickTab(activity, "プロフィール")
+        shot(activity, "profile_font_1_3")
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w393dp-h915dp", fontScale = 1.6f)
+    fun onboardingLargeFont_stacksTheThreeSteps() {
+        shot(launch(obDone = false), "onboarding_large_font")
+    }
+
+    /** 360dp・1.3倍では、横並びだとカテゴリ名が「から／だ」と折れる。 */
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp", fontScale = 1.3f)
+    fun dialogs_narrowWithLargerFont() {
+        val activity = launch(obDone = true)
+        clickTab(activity, "チャレンジを選ぶ")
+        clickTab(activity, "習慣をつくる")
+        dialogShot("dialog_create_narrow")
+        val names = allViews(ShadowAlertDialog.getLatestDialog().window!!.decorView)
+            .filterIsInstance<android.widget.RadioButton>().filter { it.text.toString() in listOf(Item.KARADA, Item.MITAME, Item.KOKORO) }
+        assertEquals(3, names.size)
+        names.forEach { assertEquals("${it.text} が折れている", 1, it.lineCount) }
+        clickTab(activity, "鏡")
+        clickTab(activity, "プロフィール")
+        clickTab(activity, "目標")
+        dialogShot("dialog_goal_narrow")
+    }
+
+    @Test
+    fun privacyPolicy_followsTheArtDirection() {
+        val activity = Robolectric.buildActivity(PermissionsRationaleActivity::class.java).setup().get()
+        settle(activity.window.decorView)
+        activity.window.decorView.captureRoboImage(File("src/test/screenshots/privacy.png"), shotOptions)
+        allViews(activity.window.decorView).first { (it as? Button)?.text == "‹ もどる" }.performClick()
+        assertTrue(activity.isFinishing)
+    }
+
     @Test
     fun skyDialog_namesTheRealScreen() {
         val activity = launch(obDone = true)

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 画面の色の正本。役割は docs/ART_DIRECTION.md。カテゴリの3色は Drum.tint だけが持つ。 -->
+<resources>
+    <color name="navy">#10132F</color>
+    <color name="navy_light">#21204A</color>
+    <color name="surface">#292D56</color>
+    <color name="line">#474E80</color>
+    <color name="ink">#FFF4E4</color>
+    <color name="sub_on_glass">#DADDF8</color>
+    <color name="pale_blue">#C4C8E9</color>
+    <!-- 選んでいないタブ、これからの日 -->
+    <color name="muted">#A9AEDB</color>
+    <!-- まだの丸、空いている枠の線。文字には使わない -->
+    <color name="empty_line">#8C93C4</color>
+</resources>

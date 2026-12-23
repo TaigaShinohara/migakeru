@@ -29,7 +29,7 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="ミガケル"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@style/Theme.Migakeru">
         <activity
             android:name=".MainActivity"
             android:exported="true">
