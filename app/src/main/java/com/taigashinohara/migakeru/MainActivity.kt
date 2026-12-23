@@ -1793,7 +1793,7 @@ class MainActivity : Activity() {
                     gravity = Gravity.CENTER_VERTICAL
                     background = card()
                     setPadding(dp(16), dp(16), dp(16), dp(16))
-                    contentDescription = item.label
+                    contentDescription = if (trialDone) "完了：${item.label}" else "未完了：${item.label}"
                 }
                 val mark = checkMark()
                 mark.setChecked(trialDone, opaque(drum.tint))
@@ -1823,6 +1823,7 @@ class MainActivity : Activity() {
                         .apply()
                     next.visibility = View.VISIBLE
                     later.visibility = View.GONE
+                    row.contentDescription = "完了：${item.label}"
                     mark.setChecked(true, opaque(drum.tint))
                     habitIcon.filled = true
                     bounce(v)

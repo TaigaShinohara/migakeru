@@ -155,7 +155,9 @@ class MainActivityScreenTest {
         shadowOf(Looper.getMainLooper()).idleFor(3, TimeUnit.SECONDS)
         clickTab(activity, "完了を試す")
         assertTrue(visible("あとで試す") && !visible("次へ"))
-        clickTab(activity, MigakeruLogic.trialItem(Item.MITAME).label)
+        val trial = MigakeruLogic.trialItem(Item.MITAME).label
+        clickTab(activity, "未完了：$trial")
+        assertTrue(allViews(activity.window.decorView).any { it.isShown && it.contentDescription?.toString() == "完了：$trial" })
         assertTrue(!visible("あとで試す") && visible("次へ"))
     }
 
