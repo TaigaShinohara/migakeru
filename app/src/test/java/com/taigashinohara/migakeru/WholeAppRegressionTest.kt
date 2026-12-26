@@ -77,7 +77,7 @@ class WholeAppRegressionTest {
             it.isClickable && it.isShown &&
                 ((it as? Button)?.text?.toString() == text || it.contentDescription?.toString() == text)
         }
-        assertTrue(button.performClick())
+        assertTrue(button.performClick() || button is android.widget.CheckBox)
         idle()
     }
 
@@ -107,7 +107,7 @@ class WholeAppRegressionTest {
         activity.click("スキップ")
         // A skipped first launch lands on 今日 with three gentle tasks,
         // not the catalog. The opener is already done; two are still open.
-        assertTrue(activity.shows("マイチャレンジ"))
+        assertTrue(activity.shows("今日の予定"))
         assertFalse(activity.shows("‹ 今日にもどる"))
         assertTrue(activity.shows("水をコップ1杯飲む"))
         assertTrue(activity.shows("好きな曲を1曲聴く"))
@@ -166,7 +166,7 @@ class WholeAppRegressionTest {
         repeat(2) { activity.completionRow().performClick() }
         toggleStarter(activity)
         assertTrue(activity.shows("2/2"))
-        assertTrue(activity.shows("今日のマイチャレンジ全完了！"))
+        assertTrue(activity.shows("今日の予定を達成！"))
         controller.pause().stop().destroy()
         assertTrue(launch().get().shows("2/2"))
         assertFalse("open_goal@$date" in completed())
@@ -270,7 +270,7 @@ class WholeAppRegressionTest {
         assertTrue(activity.shows("今日はお休み"))
         activity.completionRow().performClick()
         idle()
-        assertFalse(activity.shows("今日のマイチャレンジ全完了！"))
+        assertFalse(activity.shows("今日の予定を達成！"))
     }
 
     @Test
@@ -422,27 +422,64 @@ class WholeAppRegressionTest {
     }
 
     @Test
-    fun onboardingTrialCanBeRevisitedAndKeepsItsFirstChallenge() {
+    fun onboardingOnlySetsPlansAndFirstCompletionCanBeUndoneOnToday() {
         val activity = launch().get()
         activity.click("次へ")
         activity.click("からだを整えたい")
-        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
-        activity.click("完了を試す")
-        val trial = views(activity.window.decorView).first {
-            it.isClickable && it.contentDescription?.toString() == "未完了：肩と首を回す"
-        }
-        trial.performClick()
-        val record = completed().single()
+        activity.click("肩と首を回す")
         activity.click("‹ もどる")
-        activity.click("完了を試す")
-        activity.click("次へ")
+        activity.click("気持ちを整えたい")
+        assertTrue(activity.shows("好きな曲を1曲聴く"))
+        assertTrue(activity.shows("深呼吸を3回"))
+        assertTrue(completed().isEmpty())
+        assertFalse(prefs.contains("ch_set"))
         activity.click("今日をはじめる")
-        assertTrue(activity.shows("マイチャレンジ"))
+        assertTrue(activity.shows("今日の予定"))
         assertFalse(activity.shows("‹ 今日にもどる"))
-        val set = prefs.getStringSet("ch_set", emptySet()) ?: emptySet()
-        assertEquals(3, set.size)
-        assertTrue(set.contains(MigakeruLogic.OPEN_GOAL_ID))
-        assertTrue(set.contains(record.substringBefore('@')))
+        assertEquals(setOf(MigakeruLogic.OPEN_GOAL_ID, "music", "breath"), prefs.getStringSet("ch_set", null))
+        val opener = "${MigakeruLogic.OPEN_GOAL_ID}@$date"
+        assertEquals(setOf(opener), completed())
+        assertTrue(activity.shows("0/2"))
+        activity.click("未完了：好きな曲を1曲聴く")
+        assertEquals(setOf(opener, "music@$date"), completed())
+        assertTrue(activity.shows("1/2"))
+        activity.click("完了：好きな曲を1曲聴く")
+        assertEquals(setOf(opener), completed())
+        assertTrue(activity.shows("0/2"))
+        assertEquals(0, MigakeruLogic.achievementCount(completed()))
+    }
+
+    @Test
+    fun skippingAfterClearingSelectionsStillStartsWithTwoSuggestions() {
+        val activity = launch().get()
+        activity.click("次へ")
+        activity.click("まだわからない")
+        activity.click("水をコップ1杯飲む")
+        activity.click("好きな曲を1曲聴く")
+        activity.click("‹ もどる")
+        activity.click("スキップ")
+        assertTrue(activity.shows("0/2"))
+        assertEquals(setOf("${MigakeruLogic.OPEN_GOAL_ID}@$date"), completed())
+    }
+
+    @Test
+    fun automaticCreditHasItsOwnUndoAndRestoreWithoutChangingThePlan() {
+        val activity = launch().get()
+        activity.click("スキップ")
+        fun visibleLabel(text: String) = views(activity.window.decorView)
+            .filterIsInstance<TextView>().any { it.isShown && it.text.toString() == text }
+        val credit = "目標の確認 +1 pt（自動・予定外）"
+        assertTrue(visibleLabel(credit))
+        activity.click("目標の自動加点1ポイントを取り消す")
+        assertTrue(completed().isEmpty())
+        assertTrue(activity.shows("0/2"))
+        assertFalse(visibleLabel(credit))
+        assertTrue(visibleLabel("目標の確認（予定外）・今日は加点なし"))
+        assertTrue(visibleLabel("元に戻す"))
+        activity.click("目標の自動加点1ポイントを元に戻す")
+        assertTrue(visibleLabel(credit))
+        assertTrue(activity.shows("0/2"))
+        assertEquals(setOf("${MigakeruLogic.OPEN_GOAL_ID}@$date"), completed())
     }
 
     /** v0.14.2: opening the app completes the starter challenge. */
@@ -464,10 +501,8 @@ class WholeAppRegressionTest {
     }
 
     private fun toggleStarter(activity: MainActivity) {
-        views(activity.window.decorView).first {
-            it.isClickable && it.contentDescription?.toString()?.endsWith("：アプリを開いて目標を確認する") == true
-        }.performClick()
-        idle()
+        val action = if ("${MigakeruLogic.OPEN_GOAL_ID}@$date" in completed()) "取り消す" else "元に戻す"
+        activity.click("目標の自動加点1ポイントを$action")
     }
 
     /** Only today's manual-off entry is read, so writes drop older days. */
@@ -663,14 +698,14 @@ class WholeAppRegressionTest {
             assertTrue(window.contentDescription.contains("今日1件"))
             assertTrue(row.contentDescription.startsWith("完了："))
             assertTrue(activity.shows("今日 +${MigakeruLogic.pointsOf("skin")}"))
-            assertTrue(activity.shows("今日のマイチャレンジ全完了！"))
+            assertTrue(activity.shows("今日の予定を達成！"))
             assertEquals(FlameFaceView.Mood.PROUD, face.mood)
             assertTrue(row.performClick())
             idle()
             assertTrue(activity.completionRow() === row)
             assertTrue(window.contentDescription.contains("今日0件"))
             assertTrue(activity.shows("今日 +0"))
-            assertFalse(activity.shows("今日のマイチャレンジ全完了！"))
+            assertFalse(activity.shows("今日の予定を達成！"))
             assertFalse(face.mood == FlameFaceView.Mood.PROUD)
             assertFalse("skin@$date" in completed())
         }
@@ -697,7 +732,7 @@ class WholeAppRegressionTest {
         setUp(challenge = "skin")
         prefs.edit().putStringSet("done", setOf("skin@$date", "walk@${date.minusDays(1)}")).apply()
         val activity = launch().get()
-        assertTrue(activity.shows("今日のマイチャレンジ全完了！"))
+        assertTrue(activity.shows("今日の予定を達成！"))
 
         activity.click("鏡")
         assertTrue(activity.shows("3柱バランス"))

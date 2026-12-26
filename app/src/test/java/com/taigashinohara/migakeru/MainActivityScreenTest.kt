@@ -7,6 +7,7 @@ import android.text.Layout
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.ScrollView
 import android.widget.TextView
 import com.github.takahirom.roborazzi.RoborazziOptions
@@ -145,20 +146,29 @@ class MainActivityScreenTest {
     }
 
     @Test
-    fun onboardingTrial_offersOnlyTheNextStepOnceDone() {
+    fun onboardingChoosesHabitsWithoutRecordingAndRestoresSelection() {
         val activity = launch(obDone = false)
-        fun visible(text: String) =
-            allViews(activity.window.decorView).any { it is Button && it.isShown && it.text.toString() == text }
+        val prefs = activity.getSharedPreferences("migakeru", Context.MODE_PRIVATE)
+        fun choices(screen: MainActivity) = allViews(screen.window.decorView)
+            .filterIsInstance<CheckBox>().filter { it.isChecked }.map { it.text.toString() }
         clickTab(activity, "次へ")
         assertTrue("page must not be an unnamed tap target", allViews(activity.window.decorView).none { it is ScrollView && it.isClickable })
         clickTab(activity, "見た目を整えたい")
-        shadowOf(Looper.getMainLooper()).idleFor(3, TimeUnit.SECONDS)
-        clickTab(activity, "完了を試す")
-        assertTrue(visible("あとで試す") && !visible("次へ"))
-        val trial = MigakeruLogic.trialItem(Item.MITAME).label
-        clickTab(activity, "未完了：$trial")
-        assertTrue(allViews(activity.window.decorView).any { it.isShown && it.contentDescription?.toString() == "完了：$trial" })
-        assertTrue(!visible("あとで試す") && visible("次へ"))
+        assertNonBlank(activity, "今日の習慣を選ぼう", "休んでも減点はありません", "今日をはじめる")
+        assertEquals(listOf("肌を保湿する", "髪を整える"), choices(activity))
+        clickTab(activity, "髪を整える")
+        val restored = recreated(activity)
+        assertEquals(listOf("肌を保湿する"), choices(restored))
+        shot(restored, "onboarding_choices")
+        val start = allViews(restored.window.decorView).filterIsInstance<Button>().single { it.text == "今日をはじめる" }
+        clickTab(restored, "肌を保湿する")
+        assertTrue(!start.isEnabled)
+        clickTab(restored, "髪を整える")
+        assertTrue(start.isEnabled)
+        assertTrue(!prefs.contains("done") && !prefs.contains("ch_set"))
+        clickTab(restored, "今日をはじめる")
+        assertNonBlank(restored, "今日の予定", "未完了：髪を整える", "0/1")
+        assertEquals(setOf(MigakeruLogic.OPEN_GOAL_ID, "hair"), prefs.getStringSet("ch_set", null))
     }
 
     /** Sentences break at phrases and balance their lines, whatever the
@@ -308,7 +318,7 @@ class MainActivityScreenTest {
         val restored = recreated(activity)
         assertNonBlank(restored, "ガラスの入り江")
         pressBack(restored)
-        assertNonBlank(restored, "マイチャレンジ")
+        assertNonBlank(restored, "今日の予定")
     }
 
     @Test
@@ -344,7 +354,7 @@ class MainActivityScreenTest {
     fun todayScreen_rendersNonBlank() {
         val activity = launch(obDone = true)
         // The slim bar reports only today’s earned points.
-        assertNonBlank(activity, "マイチャレンジ", "からだ", "pt")
+        assertNonBlank(activity, "今日の予定", "からだ", "pt")
     }
 
     /** v0.12.0: the accumulation greets with the running total.
@@ -375,7 +385,7 @@ class MainActivityScreenTest {
     @Test
     fun todayScreen_firstRun_showsIntroCard() {
         val activity = launch(obDone = true, introDone = false)
-        assertNonBlank(activity, "マイチャレンジ", "はじめに")
+        assertNonBlank(activity, "今日の予定", "はじめに")
     }
 
     /** v0.7.0: the catalog is reached from 今日 and lists the challenges. */
@@ -388,7 +398,7 @@ class MainActivityScreenTest {
         assertTrue("catalog button not found", btn != null)
         btn!!.performClick()
         settle(root)
-        assertNonBlank(activity, "チャレンジ", "今日の分", "筋トレに行く")
+        assertNonBlank(activity, "チャレンジ", "予定の枠", "筋トレに行く")
         shot(activity, "catalog")
     }
 
@@ -497,7 +507,7 @@ class MainActivityScreenTest {
     fun todayScreen_checklistFirstSkyThenStrip() {
         val activity = launch(obDone = true)
         val found = texts(activity.window.decorView)
-        val listAt = found.indexOfFirst { it.contains("マイチャレンジ") }
+        val listAt = found.indexOfFirst { it.contains("今日の予定") }
         val skyAt = found.indexOfFirst { it.contains("今日の空") }
         assertTrue("checklist heading missing: $found", listAt >= 0)
         assertTrue("sky card missing: $found", skyAt > listAt)
@@ -555,7 +565,7 @@ class MainActivityScreenTest {
         val activity = launch(obDone = true)
         val shop = allViews(activity.window.decorView).filterIsInstance<LaundryShop>().single()
         assertTrue(shop.sky.forecast == null)
-        assertNonBlank(activity, "マイチャレンジ")
+        assertNonBlank(activity, "今日の予定")
     }
 
     /** v0.13.0: settlement folds a done sky bonus in as pure gain and a
@@ -656,10 +666,10 @@ class MainActivityScreenTest {
         clickTab(activity, "プロフィール")
         pressBack(activity)
         assertTrue("profile back returns to the mirror", texts(activity.window.decorView).none { it.contains("ヘルスケア連携") })
-        assertTrue("mirror has no today heading", texts(activity.window.decorView).none { it == "マイチャレンジ" })
+        assertTrue("mirror has no today heading", texts(activity.window.decorView).none { it == "今日の予定" })
         assertTrue("profile back must not finish", !activity.isFinishing)
         pressBack(activity)
-        assertNonBlank(activity, "マイチャレンジ")
+        assertNonBlank(activity, "今日の予定")
         assertTrue("mirror back returns to today, not out", !activity.isFinishing)
         pressBack(activity)
         assertTrue("today is the only exit", activity.isFinishing)
@@ -670,7 +680,7 @@ class MainActivityScreenTest {
         val activity = launch(obDone = true)
         clickTab(activity, "鏡")
         pressBack(activity)
-        assertNonBlank(activity, "マイチャレンジ")
+        assertNonBlank(activity, "今日の予定")
         assertTrue("mirror back must not finish", !activity.isFinishing)
     }
 
@@ -723,12 +733,15 @@ class MainActivityScreenTest {
         }
     }
 
-    /** Skip and あとで試す land on 今日 with two actions and the separate goal check. */
+    /** Skip lands on 今日 with two actions and the separate goal credit. */
     @Test
     fun skip_landsOnTodayWithTwoActionsAndGoal() {
         val activity = launch(obDone = false)
         clickTab(activity, "スキップ")
-        assertNonBlank(activity, "マイチャレンジ", "水をコップ1杯飲む", "好きな曲を1曲聴く", "自動加点1ポイント")
+        assertNonBlank(activity, "今日の予定", "水をコップ1杯飲む", "好きな曲を1曲聴く", "自動加点1ポイント")
+        val labels = allViews(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
+        assertTrue("automatic credit must be visible without TalkBack", "目標の確認 +1 pt（自動・予定外）" in labels)
+        assertTrue("credit cancellation must have its own button", "取り消す" in labels)
         assertTrue(
             "catalog must not be the landing screen",
             texts(activity.window.decorView).none { it.contains("‹ 今日にもどる") },

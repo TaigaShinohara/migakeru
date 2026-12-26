@@ -323,15 +323,15 @@ class MigakeruLogicTest {
     /** A new person starts with the opener plus easy tasks, never the gym. */
     @Test
     fun initialChallengeSet_isThreeGentleTasks() {
-        val fresh = MigakeruLogic.initialChallengeSet(null, null)
+        val fresh = MigakeruLogic.initialChallengeSet(null)
         assertEquals(listOf(MigakeruLogic.OPEN_GOAL_ID, "water", "music"), fresh)
-        val body = MigakeruLogic.initialChallengeSet(Item.KARADA, "neckroll")
-        assertEquals(listOf(MigakeruLogic.OPEN_GOAL_ID, "neckroll", "water"), body)
-        val heart = MigakeruLogic.initialChallengeSet(Item.KOKORO, null)
+        val body = MigakeruLogic.initialChallengeSet(Item.KARADA)
+        assertEquals(listOf(MigakeruLogic.OPEN_GOAL_ID, "water", "neckroll"), body)
+        val heart = MigakeruLogic.initialChallengeSet(Item.KOKORO)
         assertEquals(listOf(MigakeruLogic.OPEN_GOAL_ID, "music", "breath"), heart)
         assertTrue(fresh.none { it == "kintore" })
-        assertEquals("music", MigakeruLogic.trialItem(Item.KOKORO).id)
-        assertEquals("neckroll", MigakeruLogic.trialItem(null).id)
+        val looks = MigakeruLogic.initialChallengeSet(Item.MITAME)
+        assertEquals(listOf(MigakeruLogic.OPEN_GOAL_ID, "skin", "hair"), looks)
     }
 
     /** v0.7.0: every catalog challenge carries points in 1..5. */

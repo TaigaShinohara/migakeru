@@ -26,6 +26,7 @@ object ReminderScheduler {
     const val ACTION_REMINDER = "com.taigashinohara.migakeru.ACTION_DAILY_REMINDER"
     const val CHANNEL_ID = "migakeru_daily_reminder"
     const val NOTIFICATION_ID = 7101
+    internal const val TARGET_DATE = "reminder_date"
     private const val REQUEST_CODE = 7101
 
     const val PREF_ENABLED = "reminder_enabled"
@@ -63,8 +64,9 @@ object ReminderScheduler {
         nm.createNotificationChannel(channel)
     }
 
-    private fun alarmPendingIntent(context: Context): PendingIntent {
+    private fun alarmPendingIntent(context: Context, date: String? = null): PendingIntent {
         val intent = Intent(context, ReminderReceiver::class.java).setAction(ACTION_REMINDER)
+            .putExtra(TARGET_DATE, date)
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         return PendingIntent.getBroadcast(context, REQUEST_CODE, intent, flags)
     }
@@ -77,12 +79,26 @@ object ReminderScheduler {
     ): Long {
         val triggerAt = MigakeruLogic.nextReminderTriggerMillis(now, hour, minute)
         val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return triggerAt
-        val pi = alarmPendingIntent(context)
+        val date = java.time.Instant.ofEpochMilli(triggerAt).atZone(now.zone).toLocalDate()
+        val pi = alarmPendingIntent(context, date.toString())
         alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
         return triggerAt
     }
 
+    internal fun onAlarm(context: Context, intent: Intent, now: ZonedDateTime) {
+        // Inexact alarms can arrive after midnight. Never borrow the next day's tasks.
+        if (intent.getStringExtra(TARGET_DATE) == now.toLocalDate().toString()) {
+            showReminderIfNeeded(context, now)
+        }
+        syncFromPrefs(context, now)
+    }
+
+    fun dismiss(context: Context) {
+        NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
+    }
+
     fun cancel(context: Context) {
+        dismiss(context)
         val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
         alarmManager.cancel(alarmPendingIntent(context))
     }
@@ -105,9 +121,13 @@ object ReminderScheduler {
         now: ZonedDateTime = ZonedDateTime.now(),
     ): Boolean {
         val prefs = context.getSharedPreferences("migakeru", Context.MODE_PRIVATE)
+        // Never leave a previous day's reminder behind, even if today is a rest day.
+        dismiss(context)
         if (!isEnabled(prefs)) return false
 
         val today = now.toLocalDate()
+        val settled = prefs.getString("score_settled_until", null)
+        if (settled != null && today.toString() <= settled) return false
         val setIds = (prefs.getStringSet("ch_set", emptySet()) ?: emptySet()).toList()
         val allDone = prefs.getStringSet("done", emptySet()) ?: emptySet()
         val suffix = "@${today.format(dateFmt)}"
@@ -120,7 +140,9 @@ object ReminderScheduler {
                 if (id.isEmpty()) null else MigakeruLogic.parseSchedule(raw)?.let { id to it }
             }.toMap()
 
-        val pending = MigakeruLogic.pendingReminderCount(setIds, doneToday, today, allDone, schedules)
+        val pending = MigakeruLogic.pendingReminderCount(
+            setIds, doneToday, today, allDone, schedules, HabitBreaks(prefs).on(today),
+        )
         val message = MigakeruLogic.reminderMessage(pending) ?: return false
         if (!hasNotificationPermission(context)) return false
 
@@ -140,6 +162,7 @@ object ReminderScheduler {
             .setContentTitle("ミガケル")
             .setContentText(message)
             .setAutoCancel(true)
+            .setTimeoutAfter(java.time.Duration.between(now, today.plusDays(1).atStartOfDay(now.zone)).toMillis().coerceAtLeast(1L))
             .setContentIntent(contentPi)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
@@ -157,15 +180,12 @@ class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
         when (action) {
-            ReminderScheduler.ACTION_REMINDER -> {
-                val now = ZonedDateTime.now()
-                ReminderScheduler.showReminderIfNeeded(context, now)
-                // 次回（翌日分）を再スケジュールする
-                ReminderScheduler.syncFromPrefs(context, now.plusMinutes(1))
-            }
+            ReminderScheduler.ACTION_REMINDER -> ReminderScheduler.onAlarm(context, intent, ZonedDateTime.now())
+            Intent.ACTION_MY_PACKAGE_REPLACED,
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED -> {
+                ReminderScheduler.dismiss(context)
                 ReminderScheduler.syncFromPrefs(context)
             }
         }

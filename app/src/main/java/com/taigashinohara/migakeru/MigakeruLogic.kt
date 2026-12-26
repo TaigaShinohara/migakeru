@@ -384,19 +384,19 @@ object MigakeruLogic {
 
     /** Consecutive days with at least one completion, ending today — or
      *  yesterday, so a fresh morning does not read as a broken streak. */
-    fun currentStreak(done: Set<String>, today: LocalDate): Int {
+    fun currentStreak(done: Set<String>, today: LocalDate, breaks: Set<LocalDate> = emptySet()): Int {
         val days = ownDone(done).mapNotNull { doneDate(it) }.toSet()
         var cursor = if (today in days) today else today.minusDays(1)
         var streak = 0
-        while (cursor in days) {
-            streak++
+        while (cursor in days || cursor in breaks) {
+            if (cursor in days) streak++
             cursor = cursor.minusDays(1)
         }
         return streak
     }
 
     /** 過去の記録を通じた自己ベスト連続日数（本人の完了のみ）。 */
-    fun longestStreak(done: Set<String>): Int {
+    fun longestStreak(done: Set<String>, breaks: Set<LocalDate> = emptySet()): Int {
         val sorted = ownDone(done).mapNotNull { doneDate(it) }.toSortedSet()
         if (sorted.isEmpty()) return 0
         var best = 1
@@ -404,7 +404,9 @@ object MigakeruLogic {
         var prev: LocalDate? = null
         for (d in sorted) {
             if (prev != null) {
-                current = if (prev.plusDays(1) == d) current + 1 else 1
+                var next = prev.plusDays(1)
+                while (next < d && next in breaks) next = next.plusDays(1)
+                current = if (next == d) current + 1 else 1
                 if (current > best) best = current
             }
             prev = d
@@ -753,8 +755,9 @@ object MigakeruLogic {
         date: LocalDate,
         allDone: Set<String>,
         schedules: Map<String, ChallengeSchedule> = emptyMap(),
+        paused: Set<String> = emptySet(),
     ): Int = ownIds(setIds).count { id ->
-        id !in doneIds && !isRestDay(id, date, allDone, schedules)
+        id !in paused && id !in doneIds && "$id@$date" !in allDone && isDueOn(id, date, schedules)
     }
 
     /** 未完了がある日だけ通知本文を返す。すべて終わっている日は null（通知しない）。 */
@@ -767,38 +770,15 @@ object MigakeruLogic {
     const val INITIAL_SLOTS = 3
     const val MAX_SLOTS = 6
 
-    /**
-     * The onboarding practice item. Never the auto-checked opener:
-     * tapping "アプリを開いた" does not teach the gesture.
-     */
-    fun trialItem(focus: String?): Item {
-        val pillar = focus ?: Item.KARADA
-        return CATALOG
-            .filter { it.pillar == pillar && it.id != OPEN_GOAL_ID }
-            .minBy { pointsOf(it.id) }
-    }
-
-    /**
-     * The first 今日 for a brand-new user: the opener, the trial they
-     * actually tapped, then easy 1-point tasks, up to [INITIAL_SLOTS].
-     * Existing saves are never passed through here.
-     */
-    fun initialChallengeSet(focus: String?, trialId: String?): List<String> {
+    /** The first two suggestions can both be declined or changed on the catalog screen. */
+    fun initialChallengeSet(focus: String?): List<String> {
         val gentle = when (focus) {
             Item.KARADA -> listOf("water", "neckroll")
             Item.MITAME -> listOf("skin", "hair")
             Item.KOKORO -> listOf("music", "breath")
             else -> listOf("water", "music")
         }
-        val ids = mutableListOf(OPEN_GOAL_ID)
-        if (!trialId.isNullOrEmpty() && trialId != OPEN_GOAL_ID && itemById(trialId) != null) {
-            ids += trialId
-        }
-        for (id in gentle) {
-            if (ids.size >= INITIAL_SLOTS) break
-            if (id !in ids && itemById(id) != null) ids += id
-        }
-        return ids
+        return listOf(OPEN_GOAL_ID) + gentle
     }
 
     /** Consecutive all-done days needed to unlock one more slot. */
@@ -821,11 +801,13 @@ object MigakeruLogic {
         date: LocalDate,
         allDone: Set<String>,
         schedules: Map<String, ChallengeSchedule> = emptyMap(),
+        exempt: Set<String> = emptySet(),
     ): DayOutcome {
         val own = ownIds(setIds)
         if (own.isEmpty()) return DayOutcome.MISSED
-        if (dayMisses(own, doneIds, date, allDone, schedules) > 0) return DayOutcome.MISSED
-        val hasDue = own.any { isDueOn(it, date, schedules) }
+        val required = own.filterNot { it in exempt }
+        if (dayMisses(required, doneIds, date, allDone, schedules) > 0) return DayOutcome.MISSED
+        val hasDue = required.any { isDueOn(it, date, schedules) }
         val didAnyOwn = own.any { it in doneIds }
         return if (hasDue || didAnyOwn) DayOutcome.ALL_DONE else DayOutcome.REST
     }

@@ -1,6 +1,7 @@
 package com.taigashinohara.migakeru
 
 import android.content.Context
+import android.content.Intent
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.HealthConnectFeatures
@@ -24,8 +25,16 @@ import kotlinx.coroutines.CancellationException
 import kotlin.reflect.KClass
 
 internal fun interface HealthReadSession {
-    val hasReadPermission: Boolean get() = true
+    val access: HealthAccess get() = HealthAccess()
     suspend fun read(date: LocalDate, challengeIds: Set<String>): HealthDayRead
+}
+
+/** A grant for one record type says nothing about the other types. */
+internal data class HealthAccess(
+    val denied: Set<String> = emptySet(),
+    val unsupported: Set<String> = emptySet(),
+) {
+    val manual: Set<String> = denied + unsupported
 }
 
 internal data class HealthDayRead(
@@ -46,6 +55,22 @@ internal class HealthConnectSource(private val context: Context) {
             "meditation" to HealthPermission.getReadPermission(MindfulnessSessionRecord::class),
         )
         val autoChallengeIds: Set<String> = permissionsByChallenge.keys
+
+        fun metric(id: String): String = when (id) {
+            "walk" -> "歩数"
+            "stairs" -> "階数"
+            "weigh" -> "体重"
+            "kintore" -> "筋トレ"
+            "sleep_prep" -> "睡眠"
+            "meditation" -> "瞑想"
+            else -> id
+        }
+
+        fun accessFor(granted: Set<String>, supportsMindfulness: Boolean): HealthAccess {
+            val unsupported = if (supportsMindfulness) emptySet() else setOf("meditation")
+            val denied = permissionsByChallenge.filterValues { it !in granted }.keys - unsupported
+            return HealthAccess(denied, unsupported)
+        }
     }
 
     fun isAvailable(): Boolean = healthCall {
@@ -68,6 +93,10 @@ internal class HealthConnectSource(private val context: Context) {
     fun permissionContract(): ActivityResultContract<Set<String>, Set<String>> =
         PermissionController.createRequestPermissionResultContract()
 
+    fun openSettings(): Boolean = healthCall {
+        context.startActivity(Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS))
+    } != null
+
     suspend fun revokePermissions(): Boolean {
         val client = clientOrNull() ?: return false
         return healthCall { client.permissionController.revokeAllPermissions() } != null
@@ -77,11 +106,10 @@ internal class HealthConnectSource(private val context: Context) {
     suspend fun openSession(): HealthReadSession? {
         val client = clientOrNull() ?: return null
         val granted = healthCall { client.permissionController.getGrantedPermissions() } ?: return null
-        val canReadMindfulness = permissionsByChallenge["meditation"] in granted &&
-            (healthCall { supportsMindfulness(client) } ?: return null)
+        val mindfulness = healthCall { supportsMindfulness(client) } ?: false
         val zone = ZoneId.systemDefault()
         return object : HealthReadSession {
-            override val hasReadPermission = permissionsByChallenge.values.any { it in granted }
+            override val access = accessFor(granted, mindfulness)
 
             override suspend fun read(date: LocalDate, challengeIds: Set<String>): HealthDayRead {
                 val completed = mutableSetOf<String>()
@@ -91,7 +119,7 @@ internal class HealthConnectSource(private val context: Context) {
                 val dayEnd = date.plusDays(1).atStartOfDay(zone).toInstant()
                 val range = TimeRangeFilter.between(dayStart, dayEnd)
                 for (id in challengeIds) {
-                    if (permissionsByChallenge[id] !in granted || (id == "meditation" && !canReadMindfulness)) continue
+                    if (id !in autoChallengeIds || id in access.manual) continue
                     when (healthCall { meetsChallenge(client, id, date, zone, range) }) {
                         true -> completed.add(id)
                         false -> missing.add(id)
